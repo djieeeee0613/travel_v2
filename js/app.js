@@ -16,6 +16,41 @@ const safeUrl = (u) => (/^https?:\/\//i.test(String(u || '').trim()) ? String(u)
 const mapsSearch = (q) => `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(q)}`;
 const hue = (s) => [...String(s)].reduce((a, c) => (a * 31 + c.codePointAt(0)) % 360, 7);
 
+/* ---------- Google 地圖連結 / 距離 ---------- */
+// 可以吃三種輸入：完整網址、短網址、Google 地圖 App「分享」出來的「名稱 + 網址」文字
+function parseMapsText(text) {
+  const s = String(text || '').trim();
+  const url = ((s.match(/https?:\/\/[^\s<>"]+/) || [''])[0]).replace(/[)\]】」』,，。]+$/, '');
+  let name = s.replace(url, '').split('\n').map((l) => l.trim()).filter(Boolean)[0] || '';
+  name = name.split(/\s[·•|]\s|[，,]/)[0].replace(/[：:\-–|]+$/, '').trim();
+  let lat = null;
+  let lng = null;
+  if (url) {
+    let u = url;
+    try { u = decodeURIComponent(url); } catch { /* 保留原字串 */ }
+    const num = '(-?\\d{1,3}(?:\\.\\d+)?)';
+    const m = u.match(new RegExp(`!3d${num}!4d${num}`))                       // 地點本身的座標（最準）
+      || u.match(new RegExp(`[?&](?:q|query|ll|destination|center)=${num},\\s*${num}`))
+      || u.match(new RegExp(`@${num},${num}`));                                 // 地圖畫面中心
+    if (m && Math.abs(+m[1]) <= 90 && Math.abs(+m[2]) <= 180) { lat = +m[1]; lng = +m[2]; }
+    if (!name) { const p = u.match(/\/maps\/place\/([^/@?]+)/); if (p) name = p[1].replace(/\+/g, ' ').trim(); }
+    if (!name) { const q = u.match(/[?&](?:q|query)=([^&]+)/); if (q && !/^-?\d/.test(q[1])) name = q[1].replace(/\+/g, ' ').trim(); }
+  }
+  return { url, name, lat, lng };
+}
+const isShortMapsUrl = (u) => /\/\/(maps\.app\.goo\.gl|goo\.gl\/maps)\//i.test(u || '');
+const hasGeo = (p) => Number.isFinite(p?.lat) && Number.isFinite(p?.lng);
+const toRad = (d) => d * Math.PI / 180;
+function distKm(a, b) {
+  const h = Math.sin(toRad(b.lat - a.lat) / 2) ** 2
+    + Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.sin(toRad(b.lng - a.lng) / 2) ** 2;
+  return 2 * 6371 * Math.asin(Math.sqrt(h));
+}
+const fmtKm = (d) => (d < 1 ? `${Math.max(10, Math.round(d * 100) * 10)} 公尺` : `${d < 10 ? d.toFixed(1) : Math.round(d)} 公里`);
+// 連結給的座標最準就用座標；用名稱估的座標，交給 Google 自己搜名稱比較準
+const ptQuery = (p) => (p.geo === 'link' && hasGeo(p) ? `${p.lat},${p.lng}` : (p.place || p.title || (hasGeo(p) ? `${p.lat},${p.lng}` : '')));
+const dirUrl = (a, b, mode) => `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(ptQuery(a))}&destination=${encodeURIComponent(ptQuery(b))}&travelmode=${mode}`;
+
 function tripDays(t) {
   if (!t?.startDate || !t?.endDate || t.endDate < t.startDate) return t?.startDate ? [t.startDate] : [];
   const n = Math.min(daysBetween(t.startDate, t.endDate), 60);
@@ -220,8 +255,15 @@ store.onAuth((u) => {
 /* ================================================================== */
 /* 渲染                                                                 */
 /* ================================================================== */
-let raf = 0;
-function scheduleRender() { if (!raf) raf = requestAnimationFrame(() => { raf = 0; render(); }); }
+// 合併多次更新成一次重畫；requestAnimationFrame 在某些 WebView / 背景分頁會暫停，所以加計時器當備援
+let renderQueued = false;
+function scheduleRender() {
+  if (renderQueued) return;
+  renderQueued = true;
+  const go = () => { if (renderQueued) { renderQueued = false; render(); } };
+  requestAnimationFrame(go);
+  setTimeout(go, 60);
+}
 
 function render() {
   const app = $('#app');
@@ -460,7 +502,76 @@ function weatherBox() {
     ${inTrip.length ? '' : '<p class="muted small">出發前 16 天內會自動顯示旅程期間的預報</p>'}`;
 }
 
+/* ---------- 用地點名稱查座標（OpenStreetMap Nominatim，免金鑰，限每秒 1 次） ---------- */
+const geoState = {};          // `${id}|${place}` → 'pending' | 'miss'
+const centerCache = {};       // 目的地 → 中心座標（限制只在附近搜尋，避免跑到別的國家）
+const geoQueue = [];
+let geoBusy = false;
+function tripCenter(t) {
+  const city = (t.weatherCity || t.destination || '').trim();
+  if (!city) return Promise.resolve(null);
+  centerCache[city] ||= fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=1&language=zh&format=json`)
+    .then((r) => r.json()).then((j) => (j.results?.[0] ? { lat: j.results[0].latitude, lng: j.results[0].longitude } : null))
+    .catch(() => null);
+  return centerCache[city];
+}
+function queueGeocode(plans) {
+  for (const p of plans) {
+    if (hasGeo(p) || !p.place || p.geoMiss === p.place) continue;
+    const key = `${p.id}|${p.place}`;
+    if (geoState[key]) continue;
+    geoState[key] = 'pending';
+    geoQueue.push({ id: p.id, place: p.place, key, tripId: S.trip.id });
+  }
+  pumpGeo();
+}
+async function pumpGeo() {
+  if (geoBusy) return;
+  geoBusy = true;
+  while (geoQueue.length) {
+    const job = geoQueue.shift();
+    if (S.tripId !== job.tripId || !S.trip) { delete geoState[job.key]; continue; }
+    try {
+      const c = await tripCenter(S.trip);
+      let url = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&accept-language=zh-TW,ja,en&q=${encodeURIComponent(job.place)}`;
+      if (c) url += `&viewbox=${c.lng - 1},${c.lat + 1},${c.lng + 1},${c.lat - 1}&bounded=1`;
+      const r = await fetch(url).then((res) => res.json());
+      if (r[0]) {
+        run(store.updateItem(job.tripId, 'plans', job.id, { lat: +r[0].lat, lng: +r[0].lon, geo: 'search', geoMiss: '' }));
+        delete geoState[job.key];
+      } else {
+        geoState[job.key] = 'miss';
+        run(store.updateItem(job.tripId, 'plans', job.id, { geoMiss: job.place }));
+      }
+    } catch {
+      geoState[job.key] = 'miss';
+    }
+    scheduleRender();
+    await new Promise((res) => setTimeout(res, 1100));
+  }
+  geoBusy = false;
+}
+
 /* ---------- 行程 ---------- */
+function legHtml(a, b) {
+  const located = (p) => hasGeo(p) || p.place;
+  if (!located(a) || !located(b)) return '';
+  const both = hasGeo(a) && hasGeo(b);
+  const d = both ? distKm(a, b) : null;
+  let info;
+  if (both) {
+    if (d < 0.05) info = `${icon('footprints', 'xs')} 就在旁邊`;
+    else if (d <= 2) info = `${icon('footprints', 'xs')} ${fmtKm(d)} · 步行約 ${Math.max(1, Math.round(d * 1.3 / 4.5 * 60))} 分`;
+    else if (d <= 60) info = `${icon('bus', 'xs')} ${fmtKm(d)} · 建議搭車`;
+    else if (d <= 300) info = `${icon('car', 'xs')} ${fmtKm(d)} · 長途移動`;
+    else return `<li class="tl-leg"><span class="leg-info">${icon('plane', 'xs')} ${fmtKm(d)} · 搭飛機</span></li>`;
+  } else if ([a, b].some((p) => geoState[`${p.id}|${p.place}`] === 'pending')) {
+    info = `${icon('loader-circle', 'xs spin')} 計算距離中…`;
+  } else {
+    info = '<span class="leg-unknown">抓不到位置，貼 Google 連結就能算</span>';
+  }
+  return `<li class="tl-leg"><span class="leg-info">${info}</span><a class="leg-link" href="${dirUrl(a, b, d != null && d <= 2 ? 'walking' : 'transit')}" target="_blank" rel="noopener">${icon('route', 'xs')} 路線</a></li>`;
+}
 function sortPlans(arr) {
   return [...arr].sort((a, b) => (a.time || '99').localeCompare(b.time || '99') || (a.createdAt || 0) - (b.createdAt || 0));
 }
@@ -474,12 +585,26 @@ function plansTab() {
   }
   const list = sortPlans(S.day === 'none' ? unsched : S.data.plans.filter((p) => p.day === S.day));
   const idx = days.indexOf(S.day);
-  const places = list.map((p) => p.place).filter(Boolean);
+  // 先查這天的座標，再查其他天
+  queueGeocode([...list, ...S.data.plans.filter((p) => !list.includes(p))]);
+  const places = list.map(ptQuery).filter(Boolean);
   let routeUrl = '';
   if (places.length >= 2) {
     const mid = places.slice(1, -1).slice(0, 8);
     routeUrl = `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(places[0])}&destination=${encodeURIComponent(places.at(-1))}${mid.length ? `&waypoints=${encodeURIComponent(mid.join('|'))}` : ''}`;
   }
+  let total = 0;
+  let legs = 0;
+  const rows = [];
+  list.forEach((p, i) => {
+    if (i) {
+      const prev = list[i - 1];
+      // 飛機那種長途移動不算進「景點間距離」
+      if (hasGeo(prev) && hasGeo(p) && distKm(prev, p) <= 60) { total += distKm(prev, p); legs++; }
+      rows.push(legHtml(prev, p));
+    }
+    rows.push(planItem(p));
+  });
   return `
   <div class="day-strip" id="day-strip">
     ${days.map((d, i) => {
@@ -489,10 +614,11 @@ function plansTab() {
     ${unsched.length ? `<button class="day-chip ${S.day === 'none' ? 'active' : ''}" data-act="day" data-day="none"><small>未排定</small><b>${unsched.length}</b><small>項</small></button>` : ''}
   </div>
   <div class="day-head">
-    <div><h2>${S.day === 'none' ? '未排定' : `Day ${idx + 1}`}</h2><p class="muted">${S.day === 'none' ? '還沒決定哪天去' : `${parseD(S.day).getMonth() + 1} 月 ${parseD(S.day).getDate()} 日 ${wk(S.day)}${S.day === today ? ' · 今天' : ''}`}</p></div>
+    <div><h2>${S.day === 'none' ? '未排定' : `Day ${idx + 1}`}</h2><p class="muted">${S.day === 'none' ? '還沒決定哪天去' : `${parseD(S.day).getMonth() + 1} 月 ${parseD(S.day).getDate()} 日 ${wk(S.day)}${S.day === today ? ' · 今天' : ''}`}${legs ? ` · 景點間共約 ${fmtKm(total)}` : ''}</p></div>
     ${routeUrl ? `<a class="chip-btn" href="${routeUrl}" target="_blank" rel="noopener">${icon('navigation')} 當天路線</a>` : ''}
   </div>
-  ${list.length ? `<ol class="timeline">${list.map(planItem).join('')}</ol>`
+  ${list.length ? `<ol class="timeline">${rows.join('')}</ol>
+    ${list.length > 1 ? '<p class="leg-note">距離為直線估算，實際交通時間請點「路線」用 Google 地圖查看 · 地點座標 © OpenStreetMap</p>' : ''}`
     : empty('map', '這天還沒有安排', '點右下角 ＋ 新增，或從「清單 › 想去」排進來')}`;
 }
 function planItem(p) {
@@ -504,7 +630,7 @@ function planItem(p) {
     <div class="tl-card" data-act="plan-edit" data-id="${esc(p.id)}">
       <div class="tl-main">
         <h4>${esc(p.title)}</h4>
-        ${p.place ? `<a class="place" href="${mapsSearch(p.place)}" target="_blank" rel="noopener">${icon('map-pin', 'xs')} ${esc(p.place)}</a>` : ''}
+        ${safeUrl(p.link) || p.place ? `<a class="place" href="${esc(safeUrl(p.link) || mapsSearch(p.place))}" target="_blank" rel="noopener">${icon('map-pin', 'xs')} ${esc(p.place || '開啟 Google 地圖')}${safeUrl(p.link) ? icon('external-link', 'xs') : ''}</a>` : ''}
         ${p.note ? `<p class="note">${esc(p.note)}</p>` : ''}
       </div>
       <button class="check ${p.done ? 'on' : ''}" data-act="plan-done" data-id="${esc(p.id)}" aria-label="${p.done ? '標記為未完成' : '標記為完成'}">${icon('check')}</button>
@@ -766,7 +892,9 @@ function openSheet(cfg) {
       </div>` : ''}
     </form>`;
   document.body.classList.add('lock');
-  requestAnimationFrame(() => sheetRoot.classList.add('open'));
+  const show = () => sheetRoot.classList.add('open');
+  requestAnimationFrame(show);
+  setTimeout(show, 30);
   const form = $('.sheet', sheetRoot);
   form.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -845,6 +973,48 @@ function tripSheet(t) {
   });
 }
 
+/* ---------- Google 地圖連結欄位 ---------- */
+const linkHint = (parsed) => {
+  if (!parsed.url) return '在 Google 地圖按「分享」→「複製連結」，回來按「貼上」，名稱和地點會自動填好';
+  if (parsed.lat != null) return `${icon('check', 'xs')} 已抓到座標，可以計算景點距離`;
+  if (isShortMapsUrl(parsed.url)) return '短網址抓不到座標，會用「地點」名稱估算距離（填越完整越準）';
+  return '這個連結沒有座標，會用「地點」名稱估算距離';
+};
+const linkField = (value) => fieldset('Google 地圖連結', `
+  <div class="input-btn">
+    <input name="link" inputmode="url" autocomplete="off" value="${esc(value)}" placeholder="貼上 Google 地圖連結">
+    <button type="button" class="chip-btn" data-act="paste-link">${icon('clipboard-paste')} 貼上</button>
+  </div>
+  <small class="field-hint ${parseMapsText(value).lat != null ? 'ok' : ''}" data-link-hint>${linkHint(parseMapsText(value))}</small>`);
+// 連結欄位有變動時：只留下網址，並把名稱自動填進空白的欄位
+function bindLinkField(form, nameFields) {
+  const input = form.elements.link;
+  const hint = form.querySelector('[data-link-hint]');
+  const update = () => {
+    const parsed = parseMapsText(input.value);
+    if (parsed.url && input.value.trim() !== parsed.url) input.value = parsed.url;
+    if (parsed.name) nameFields.forEach((n) => { if (form.elements[n] && !form.elements[n].value.trim()) form.elements[n].value = parsed.name; });
+    hint.innerHTML = linkHint(parsed);
+    hint.classList.toggle('ok', parsed.lat != null);
+  };
+  input.addEventListener('input', update);
+  input.addEventListener('change', update);
+}
+async function pasteLink(el) {
+  const input = el.closest('form')?.elements.link;
+  if (!input) return;
+  try {
+    const text = await navigator.clipboard.readText();
+    if (!/https?:\/\//.test(text)) { toast('剪貼簿裡沒有連結，先到 Google 地圖按「分享 → 複製連結」'); return; }
+    input.value = text;
+    input.dispatchEvent(new Event('input'));
+    toast('已貼上連結');
+  } catch {
+    input.focus();
+    toast('瀏覽器不讓網頁讀剪貼簿，請長按輸入框選「貼上」');
+  }
+}
+
 /* ---------- 行程表單 ---------- */
 function planSheet(p = {}) {
   const days = tripDays(S.trip);
@@ -852,17 +1022,29 @@ function planSheet(p = {}) {
   openSheet({
     title: p.id ? '編輯行程' : '新增行程',
     body: `
+      ${linkField(p.link)}
       ${field('要做什麼', `<input name="title" required maxlength="60" value="${esc(p.title)}" placeholder="例如：清水寺看楓葉">`)}
       <div class="row">
         ${field('日期', `<select name="day"><option value="">未排定</option>${days.map((d, i) => `<option value="${d}" ${d === defDay ? 'selected' : ''}>D${i + 1} · ${fmtD(d)} ${wk(d)}</option>`).join('')}</select>`)}
         ${field('時間', `<input type="time" name="time" value="${esc(p.time)}">`)}
       </div>
       ${fieldset('類型', chips('cat', PLAN_CATS, p.cat || 'sight'))}
-      ${field('地點', `<input name="place" maxlength="100" value="${esc(p.place)}" placeholder="地點名稱或地址，可一鍵開 Google 地圖">`)}
+      ${field('地點', `<input name="place" maxlength="100" value="${esc(p.place)}" placeholder="地點名稱或地址（用來估算距離）">`)}
       ${field('備註', `<textarea name="note" rows="3" maxlength="500" placeholder="營業時間、要點的菜、注意事項…">${esc(p.note)}</textarea>`)}`,
+    onOpen(form) { bindLinkField(form, ['title', 'place']); },
     onSubmit(fd) {
-      const data = { title: fd.get('title').trim(), day: fd.get('day'), time: fd.get('time'), cat: fd.get('cat') || 'other', place: fd.get('place').trim(), note: fd.get('note').trim() };
-      if (!data.title) return false;
+      const parsed = parseMapsText(fd.get('link'));
+      if (parsed.url && !safeUrl(parsed.url)) { toast('連結要以 http:// 或 https:// 開頭'); return false; }
+      const data = {
+        title: fd.get('title').trim() || parsed.name, day: fd.get('day'), time: fd.get('time'), cat: fd.get('cat') || 'other',
+        place: fd.get('place').trim() || parsed.name, note: fd.get('note').trim(), link: parsed.url,
+      };
+      if (!data.title) { toast('請輸入要做什麼，或貼上 Google 地圖連結'); return false; }
+      // 座標：連結裡有就用連結的；地點或連結改了就清掉，讓它重新查
+      if (parsed.lat != null) Object.assign(data, { lat: parsed.lat, lng: parsed.lng, geo: 'link', geoMiss: '' });
+      else if (!p.id || data.place !== (p.place || '') || (p.geo === 'link' && data.link !== (p.link || ''))) {
+        Object.assign(data, { lat: null, lng: null, geo: '', geoMiss: '' });
+      }
       if (!p.id) data.done = false;
       saveItem('plans', p.id, data);
       S.day = data.day || 'none';
@@ -949,15 +1131,17 @@ function wishSheet(w = {}) {
   openSheet({
     title: w.id ? '編輯想去的地方' : '新增想去的地方',
     body: `
+      ${linkField(w.link)}
       ${field('名稱', `<input name="name" required maxlength="60" value="${esc(w.name)}" placeholder="例如：% Arabica 嵐山">`)}
       ${fieldset('類型', chips('type', WISH_TYPES, w.type || 'food'))}
-      ${field('連結（選填）', `<input name="link" type="url" inputmode="url" value="${esc(w.link)}" placeholder="Google 地圖、IG 或部落格網址">`)}
       ${field('備註', `<textarea name="note" rows="2" maxlength="300" placeholder="為什麼想去、推薦什麼…">${esc(w.note)}</textarea>`)}
       ${w.id ? `<label class="switch-row"><input type="checkbox" name="done" ${w.done ? 'checked' : ''}><span>已經去過了</span></label>` : ''}`,
+    onOpen(form) { bindLinkField(form, ['name']); },
     onSubmit(fd) {
-      const name = fd.get('name').trim();
+      const parsed = parseMapsText(fd.get('link'));
+      const name = fd.get('name').trim() || parsed.name;
       if (!name) return false;
-      const link = fd.get('link').trim();
+      const link = parsed.url;
       if (link && !safeUrl(link)) { toast('連結要以 http:// 或 https:// 開頭'); return false; }
       saveItem('wishes', w.id, { name, type: fd.get('type') || 'other', link, note: fd.get('note').trim(), done: fd.get('done') === 'on' });
     },
@@ -975,7 +1159,9 @@ function wishPlanSheet(w) {
     onSubmit(fd) {
       const day = fd.get('day');
       const cat = { food: 'food', sight: 'sight', shop: 'shop' }[w.type] || 'other';
-      run(store.addItem(tripId(), 'plans', { title: w.name, place: w.name, day, time: fd.get('time'), cat, note: w.note || '', done: false, by: me() }));
+      const parsed = parseMapsText(w.link);
+      const geo = parsed.lat != null ? { lat: parsed.lat, lng: parsed.lng, geo: 'link' } : {};
+      run(store.addItem(tripId(), 'plans', { title: w.name, place: w.name, link: safeUrl(w.link), ...geo, day, time: fd.get('time'), cat, note: w.note || '', done: false, by: me() }));
       run(store.updateItem(tripId(), 'wishes', w.id, { planned: true }));
       S.day = day || 'none';
       toast(day ? `已排進 D${days.indexOf(day) + 1}` : '已加入未排定行程');
@@ -1105,6 +1291,7 @@ const ACT = {
   'goto-day': (el) => { S.day = el.dataset.day; },
   'plan-new': () => planSheet(),
   'plan-edit': (el) => { const p = findItem('plans', el.dataset.id); if (p) planSheet(p); },
+  'paste-link': pasteLink,
   'plan-done': (el) => { const p = findItem('plans', el.dataset.id); if (p) saveItem('plans', p.id, { done: !p.done }); },
   // 記帳
   'exp-new': () => expenseSheet(),

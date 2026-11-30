@@ -419,6 +419,30 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
 .tl-item.done .tl-card { opacity: .55; }
 .tl-item.done h4 { text-decoration: line-through; }
 
+.place .ic.xs:last-child { opacity: .7; }
+
+/* 景點之間的距離 */
+.tl-leg { position: relative; display: flex; align-items: center; gap: 8px; margin: -4px 0 8px 84px; padding: 2px 0; font-size: 12.5px; color: var(--muted); }
+.tl-leg::before { content: ''; position: absolute; left: -24px; top: -10px; bottom: -10px; border-left: 2px dashed var(--line); }
+.leg-info { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+.leg-unknown { opacity: .8; }
+.leg-link {
+  margin-left: auto; flex: none; display: inline-flex; align-items: center; gap: 4px;
+  min-height: 30px; padding: 0 10px; border-radius: 99px;
+  background: var(--accent-soft); color: var(--accent); font-weight: 600;
+}
+.leg-note { color: var(--muted); font-size: 12px; text-align: center; padding: 0 8px; }
+.spin { animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* 輸入框 + 按鈕 */
+.input-btn { display: flex; gap: 8px; align-items: center; }
+.input-btn input { flex: 1; min-width: 0; }
+.input-btn .chip-btn { height: 48px; border-radius: 14px; padding: 0 14px; }
+.field-hint { font-size: 12.5px; color: var(--muted); display: flex; gap: 4px; align-items: flex-start; line-height: 1.5; }
+.field-hint.ok { color: var(--ok); }
+.field-hint .ic { margin-top: 3px; }
+
 .check {
   width: 34px; height: 34px; flex: none; border-radius: 11px;
   display: grid; place-items: center;
