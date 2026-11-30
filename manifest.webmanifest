@@ -1,6 +1,6 @@
 {
-  "name": "我們的旅行",
-  "short_name": "我們的旅行",
+  "name": "DJ_Travel",
+  "short_name": "DJ_Travel",
   "description": "兩個人一起規劃行程、記帳分帳、打包清單，即時同步。",
   "start_url": "./",
   "scope": "./",

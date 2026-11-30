@@ -1,4 +1,4 @@
-# 我們的旅行
+# DJ_Travel
 
 兩個人一起用的旅遊規劃網頁，手機優先設計，可「加入主畫面」當 App 用。
 
@@ -51,7 +51,7 @@ GitHub repo ──(push 自動部署)──▶ Render 靜態網站 ──▶ 手
 ```powershell
 git init
 git add .
-git commit -m "我們的旅行"
+git commit -m "DJ_Travel"
 gh repo create couple-trip --public --source . --push
 ```
 

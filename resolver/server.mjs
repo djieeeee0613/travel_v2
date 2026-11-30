@@ -1,4 +1,4 @@
-// Google 地圖短網址解析服務（給「我們的旅行」用）
+// Google 地圖短網址解析服務（給「DJ_Travel」用）
 // 瀏覽器因為 CORS 讀不到 maps.app.goo.gl 的轉址目標，所以由這裡代讀 Location，
 // 回傳含座標的完整網址（…/maps/place/名稱/@…/data=…!3d緯度!4d經度…）。
 //

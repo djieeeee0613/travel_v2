@@ -320,7 +320,7 @@ function loginView() {
   <div class="login">
     <div class="login-top">${themeBtn()}</div>
     <div class="login-art">${icon('luggage')}<span class="heart">${icon('heart')}</span></div>
-    <h1>我們的旅行</h1>
+    <h1>DJ_Travel</h1>
     <p class="login-sub">一起排行程、記帳分帳、打包清單<br>兩支手機即時同步</p>
     <ul class="login-feats">
       <li>${tile(['calendar-days', '', '#e07a5f'])}每日行程 + Google 地圖導航</li>
