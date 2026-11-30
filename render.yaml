@@ -1,0 +1,20 @@
+# Render Blueprint：純靜態網站，不需要建置。
+# Render 只負責把這些檔案送到瀏覽器；資料是瀏覽器直接連 Google Cloud Firestore。
+services:
+  - type: web
+    name: couple-trip
+    runtime: static
+    buildCommand: echo "static site, no build step"
+    staticPublishPath: .
+    pullRequestPreviewsEnabled: false
+    headers:
+      # Service Worker 一定要拿最新版，不然更新會卡住
+      - path: /sw.js
+        name: Cache-Control
+        value: no-cache
+      - path: /*
+        name: X-Content-Type-Options
+        value: nosniff
+      - path: /*
+        name: Referrer-Policy
+        value: strict-origin-when-cross-origin
