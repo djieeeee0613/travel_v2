@@ -1,5 +1,6 @@
-# Render Blueprint：純靜態網站，不需要建置。
-# Render 只負責把這些檔案送到瀏覽器；資料是瀏覽器直接連 Google Cloud Firestore。
+# Render Blueprint
+# 1. 網站本體：純靜態，不需要建置。資料是瀏覽器直接連 Google Cloud Firestore。
+# 2. 短網址解析服務：把 maps.app.goo.gl 換成含座標的完整網址，讓景點距離精準。
 services:
   - type: web
     name: couple-trip
@@ -18,3 +19,11 @@ services:
       - path: /*
         name: Referrer-Policy
         value: strict-origin-when-cross-origin
+
+  - type: web
+    name: travel-v2-resolver
+    runtime: node
+    plan: free
+    buildCommand: echo "no dependencies"
+    startCommand: node resolver/server.mjs
+    healthCheckPath: /health

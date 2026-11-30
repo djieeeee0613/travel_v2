@@ -105,7 +105,7 @@ function seedDemo(db, me) {
     [2, '13:00', '嵐山竹林', 'sight', '嵐山竹林の小径', '', [35.017, 135.6717]],
     [3, '10:00', '京都車站買伴手禮', 'shop', '京都駅', '生八橋、抹茶餅乾', [34.9858, 135.7588]],
   ].forEach(([d, time, title, cat, place, note, [lat, lng], link = ''], i) =>
-    add('plans', { day: day(9 + d), time, title, cat, place, note, lat, lng, geo: link ? 'link' : 'search', link, done: false, by: i % 2 ? gf : bf }));
+    add('plans', { day: day(9 + d), time, title, cat, place, note, lat, lng, geo: link || i === 0 ? 'link' : 'search', link, done: false, by: i % 2 ? gf : bf }));
   [
     ['來回機票 x2', 18400, 'TWD', 'move', bf, [bf, gf], day(-20)],
     ['飯店 3 晚', 21000, 'TWD', 'stay', gf, [bf, gf], day(-18)],

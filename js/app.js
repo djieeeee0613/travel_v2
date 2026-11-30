@@ -1,4 +1,5 @@
 import { store, isDemo, COLLS } from './store.js';
+import { RESOLVER_URL } from './app-config.js';
 
 /* ================================================================== */
 /* 小工具                                                               */
@@ -551,16 +552,68 @@ function geoQuery(p) {
 }
 const geoKey = (p) => `${p.id}|${geoQuery(p)}`;
 const geoMissed = (p) => p.geoMiss === GEO_VER + geoQuery(p);
-// 用名稱查到、卻離目的地超過 200 公里的座標，多半是之前查錯了
-function suspectGeo(p) {
-  if (p.geo !== 'search' || !hasGeo(p) || !S.trip) return false;
-  const c = cityResolved[tripCity(S.trip)];
-  return !!c && distKm(c, p) > 200;
+// 名稱查到的位置合不合理：離目的地 60 公里內，或離其他確定位置的行程 30 公里內
+const NEAR_CITY_KM = 60;
+function plausible(pt, excludeId) {
+  const c = S.trip && cityResolved[tripCity(S.trip)];
+  if (!c) return true;
+  if (distKm(c, pt) <= NEAR_CITY_KM) return true;
+  return S.data.plans.some((o) => o.id !== excludeId && o.geo === 'link' && hasGeo(o) && distKm(o, pt) <= 30);
 }
+// 用名稱查到、但位置不合理的座標，多半是查錯了（例如小店名稱撞到別縣市的地方）
+const suspectGeo = (p) => p.geo === 'search' && hasGeo(p) && !plausible(p, p.id);
+
+/* ---------- Google 短網址 → 精準座標（透過 resolver/server.mjs） ---------- */
+const resolveState = {};      // `${id}|${link}` → 'pending' | 'fail'
+const resolveQueue = [];
+let resolveBusy = false;
+const resolveKey = (p) => `${p.id}|${p.link}`;
+const needsResolve = (p) => !!RESOLVER_URL && isShortMapsUrl(p.link) && p.geo !== 'link' && p.linkTried !== p.link;
+const resolvePending = (p) => needsResolve(p) && resolveState[resolveKey(p)] !== 'fail';
+function queueResolve(plans) {
+  for (const p of plans) {
+    if (!needsResolve(p) || resolveState[resolveKey(p)]) continue;
+    resolveState[resolveKey(p)] = 'pending';
+    resolveQueue.push({ id: p.id, link: p.link, place: p.place, key: resolveKey(p), tripId: S.trip.id });
+  }
+  pumpResolve();
+}
+async function pumpResolve() {
+  if (resolveBusy) return;
+  resolveBusy = true;
+  while (resolveQueue.length) {
+    const job = resolveQueue.shift();
+    try {
+      // 免費的 Render 服務閒置會休眠，第一次叫醒要等 30～60 秒
+      const r = await fetch(`${RESOLVER_URL.replace(/\/+$/, '')}/resolve?url=${encodeURIComponent(job.link)}`, { signal: AbortSignal.timeout(90000) });
+      const j = await r.json().catch(() => ({}));
+      const parsed = parseMapsText(j.url || '');
+      if (parsed.lat != null) {
+        run(store.updateItem(job.tripId, 'plans', job.id, {
+          lat: parsed.lat, lng: parsed.lng, geo: 'link', geoMiss: '', linkTried: job.link,
+          ...(!job.place && parsed.name ? { place: parsed.name } : {}),
+        }));
+        delete resolveState[job.key];
+      } else if (r.status === 400 || r.status === 404 || j.url) {
+        // 連結本身解析不出座標：記下來不要再試，改用名稱估算
+        resolveState[job.key] = 'fail';
+        run(store.updateItem(job.tripId, 'plans', job.id, { linkTried: job.link }));
+      } else {
+        resolveState[job.key] = 'fail';   // 服務暫時有問題：這次先用名稱估算，下次開網頁再試
+      }
+    } catch {
+      resolveState[job.key] = 'fail';
+    }
+    scheduleRender();
+    if (S.trip) queueGeocode(S.data.plans);
+  }
+  resolveBusy = false;
+}
+
 function queueGeocode(plans) {
   for (const p of plans) {
     const q = geoQuery(p);
-    if (!q || geoMissed(p) || (hasGeo(p) && !suspectGeo(p))) continue;
+    if (!q || geoMissed(p) || resolvePending(p) || (hasGeo(p) && !suspectGeo(p))) continue;
     const key = geoKey(p);
     if (geoState[key]) continue;
     geoState[key] = 'pending';
@@ -585,6 +638,8 @@ async function pumpGeo() {
       };
       let r = await search(0.25);
       if (!r[0] && c) r = await search(1);
+      // 放寬搜尋找到的，也要離目的地或其他景點夠近才採用，否則寧可說找不到
+      if (r[0] && !plausible({ lat: +r[0].lat, lng: +r[0].lon }, job.id)) r = [];
       if (r[0]) {
         run(store.updateItem(job.tripId, 'plans', job.id, { lat: +r[0].lat, lng: +r[0].lon, geo: 'search', geoMiss: '' }));
         delete geoState[job.key];
@@ -612,11 +667,11 @@ function legHtml(a, b) {
     else if (d <= 60) info = `${icon('bus', 'xs')} ${fmtKm(d)} · 建議搭車`;
     else if (d <= 300) info = `${icon('car', 'xs')} ${fmtKm(d)} · 長途移動`;
     else return `<li class="tl-leg"><span class="leg-info">${icon('plane', 'xs')} ${fmtKm(d)} · 搭飛機</span></li>`;
-  } else if ([a, b].some((p) => !ok(p) && geoQuery(p) && !geoMissed(p) && geoState[geoKey(p)] !== 'miss')) {
+  } else if ([a, b].some((p) => !ok(p) && (resolvePending(p) || (geoQuery(p) && !geoMissed(p) && geoState[geoKey(p)] !== 'miss')))) {
     info = `${icon('loader-circle', 'xs spin')} 計算距離中…`;
   } else {
     const miss = [a, b].find((p) => !ok(p));
-    info = `<span class="leg-unknown" data-act="plan-edit" data-id="${esc(miss.id)}">${icon('triangle-alert', 'xs')} 找不到「${esc(geoQuery(miss) || miss.title)}」的位置，點這裡在「地點」填更完整的名稱或地址</span>`;
+    info = `<span class="leg-unknown" data-act="plan-edit" data-id="${esc(miss.id)}">${icon('triangle-alert', 'xs')} 找不到「${esc(geoQuery(miss) || miss.title)}」的位置，點這裡貼上 Google 地圖連結或填完整地址</span>`;
   }
   return `<li class="tl-leg"><span class="leg-info">${info}</span><a class="leg-link" href="${dirUrl(a, b, d != null && d <= 2 ? 'walking' : 'transit')}" target="_blank" rel="noopener">${icon('route', 'xs')} 路線</a></li>`;
 }
@@ -633,8 +688,12 @@ function plansTab() {
   }
   const list = sortPlans(S.day === 'none' ? unsched : S.data.plans.filter((p) => p.day === S.day));
   const idx = days.indexOf(S.day);
-  // 先查這天的座標，再查其他天
-  queueGeocode([...list, ...S.data.plans.filter((p) => !list.includes(p))]);
+  // 先處理這天，再處理其他天：短網址先解析出精準座標，沒有的再用名稱估算
+  const ordered = [...list, ...S.data.plans.filter((p) => !list.includes(p))];
+  // 需要目的地中心點來判斷「查到的位置合不合理」
+  if (tripCity(t) && !(tripCity(t) in cityResolved)) tripCenter(t).then((c) => { if (c) scheduleRender(); });
+  queueResolve(ordered);
+  queueGeocode(ordered);
   const places = list.map(ptQuery).filter(Boolean);
   let routeUrl = '';
   if (places.length >= 2) {

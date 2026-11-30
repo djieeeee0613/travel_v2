@@ -99,11 +99,43 @@ python -m http.server 8080
 
 ## 景點距離怎麼算
 
-- 貼上的 Google 地圖連結如果含座標（完整網址裡的 `!3d…!4d…` 或 `@緯度,經度`），就直接用連結的座標，最準。
-- 手機「分享」出來的短網址（`maps.app.goo.gl/…`）網頁讀不到座標，會改用「地點」名稱，
-  在目的地附近向 [OpenStreetMap Nominatim](https://nominatim.org) 查座標（免金鑰，每秒最多查 1 筆）。
-- 查到的座標會存進資料庫，兩支手機共用，不會重複查詢。
-- 顯示的是**直線距離**；2 公里內估算步行時間，更遠建議搭車。實際交通時間請點「路線」用 Google 地圖查看。
+精準度由高到低：
+
+1. **完整 Google 地圖網址**：直接讀網址裡的 `!3d緯度!4d經度`（店家本身的座標），最準。
+2. **短網址**（手機「分享」出來的 `maps.app.goo.gl/…`）：交給「短網址解析服務」換成完整網址，一樣精準。
+   瀏覽器因為安全限制（CORS）讀不到短網址的轉址，所以需要這個小服務。
+3. **只有名稱**：用「地點」（沒填就用標題）在目的地附近向
+   [OpenStreetMap Nominatim](https://nominatim.org) 查座標。知名景點很準，小店常常查不到；
+   查到的位置離目的地或其他景點太遠會直接放棄，顯示「找不到」，不會給錯的距離。
+
+查到的座標會存進資料庫，兩支手機共用，不會重複查詢。
+顯示的是**直線距離**；2 公里內估算步行時間，更遠建議搭車。實際交通時間請點「路線」用 Google 地圖查看。
+
+### 短網址解析服務（Render 免費 Web Service）
+
+程式在 [`resolver/server.mjs`](resolver/server.mjs)，不需要安裝任何套件。
+只接受 Google 地圖短網址、只讀轉址標頭，不能被拿來當代理。
+
+1. Render → **New → Web Service** → 選這個 repo。
+2. 設定：
+
+   | 欄位 | 值 |
+   | --- | --- |
+   | Name | `travel-v2-resolver` |
+   | Language | Node |
+   | Build Command | `echo ok` |
+   | Start Command | `node resolver/server.mjs` |
+   | Instance Type | Free |
+
+   （用 Blueprint 部署的話，`render.yaml` 已經寫好，會自動建立。）
+3. 部署完會得到網址，例如 `https://travel-v2-resolver.onrender.com`，
+   打開 `…/health` 看到 `{"ok":true}` 就成功了。
+4. 把網址填進 [`js/app-config.js`](js/app-config.js) 的 `RESOLVER_URL`，push。
+
+免費的 Web Service 閒置 15 分鐘會休眠，休眠後第一次解析要等 30～60 秒（畫面會顯示「計算距離中…」），
+之後就很快。只影響距離計算，不影響網站本身的速度。
+
+（選用）在服務的 Environment 加 `ALLOWED_ORIGINS=https://你的網站.onrender.com`，只讓自己的網站呼叫。
 
 ## 使用小提醒
 
