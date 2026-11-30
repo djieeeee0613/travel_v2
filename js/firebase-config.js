@@ -1,11 +1,11 @@
-// 把 Firebase 主控台「專案設定 → 你的應用程式 → SDK 設定」裡的內容貼到這裡。
-// apiKey 留空時，網頁會以「示範模式」執行：不用登入 Google，資料只存在這台裝置。
-// （Firebase 的 apiKey 本來就會公開在前端，安全性是靠 firestore.rules 保護的。）
+// Firebase 專案 travelv2-c3533 的網頁設定（Firebase 主控台 → 專案設定 → 你的應用程式）。
+// 這些值本來就會公開在前端，不是密碼；資料安全由 firestore.rules 保護。
+// 把 apiKey 清空就會回到「示範模式」（不登入，資料只存本機）。
 export const firebaseConfig = {
-  apiKey: '',
-  authDomain: '',
-  projectId: '',
-  storageBucket: '',
-  messagingSenderId: '',
-  appId: '',
+  apiKey: 'AIzaSyDV6icrGPI8_vnc47K9aDwxFcSEk-r1PT0',
+  authDomain: 'travelv2-c3533.firebaseapp.com',
+  projectId: 'travelv2-c3533',
+  storageBucket: 'travelv2-c3533.firebasestorage.app',
+  messagingSenderId: '1079432893140',
+  appId: '1:1079432893140:web:d5bbf9240f3fb98923e141',
 };
