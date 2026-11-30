@@ -48,7 +48,13 @@ function distKm(a, b) {
 }
 const fmtKm = (d) => (d < 1 ? `${Math.max(10, Math.round(d * 100) * 10)} 公尺` : `${d < 10 ? d.toFixed(1) : Math.round(d)} 公里`);
 // 連結給的座標最準就用座標；用名稱估的座標，交給 Google 自己搜名稱比較準
-const ptQuery = (p) => (p.geo === 'link' && hasGeo(p) ? `${p.lat},${p.lng}` : (p.place || p.title || (hasGeo(p) ? `${p.lat},${p.lng}` : '')));
+const ptQuery = (p) => {
+  if (p.geo === 'link' && hasGeo(p)) return `${p.lat},${p.lng}`;
+  const city = S.trip ? tripCity(S.trip) : '';
+  const name = p.place || geoQuery(p) || p.title || '';
+  // 只有標題時補上城市名，Google 才不會搜到別的地方
+  return name ? (p.place || !city ? name : `${name} ${city}`) : (hasGeo(p) ? `${p.lat},${p.lng}` : '');
+};
 const dirUrl = (a, b, mode) => `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(ptQuery(a))}&destination=${encodeURIComponent(ptQuery(b))}&travelmode=${mode}`;
 
 function tripDays(t) {
@@ -466,14 +472,39 @@ const WMO = (c) => (c === 0 ? ['sun', '晴', '#e0a82e'] : c <= 2 ? ['cloud-sun',
   : c <= 48 ? ['cloud-fog', '霧', '#8c96a3'] : c <= 57 ? ['cloud-drizzle', '毛毛雨', '#4f8fc9'] : c <= 67 ? ['cloud-rain', '雨', '#4f8fc9']
     : c <= 77 ? ['snowflake', '雪', '#6fb3d9'] : c <= 82 ? ['cloud-sun-rain', '陣雨', '#4f8fc9'] : c <= 86 ? ['cloud-snow', '陣雪', '#6fb3d9']
       : ['cloud-lightning', '雷雨', '#7d6b9e']);
+// 城市 → 座標。用 OpenStreetMap 查（中文城市名比 Open-Meteo 準很多，例如「台南」不會跑到中國），
+// 結果存在 localStorage，同一個城市只查一次。
+const cityCache = {};
+const cityResolved = {};
+function geocodeCity(city) {
+  const key = `ct-city:${city}`;
+  if (!cityCache[city]) {
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem(key) || 'null'); } catch { /* ignore */ }
+    cityCache[city] = saved ? Promise.resolve(saved)
+      : fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&addressdetails=1&accept-language=zh-TW&q=${encodeURIComponent(city)}`)
+        .then((r) => r.json())
+        .then((j) => {
+          const r = j[0];
+          if (!r) return null;
+          const a = r.address || {};
+          const label = [a.city || a.town || a.county || a.state || r.name, a.country].filter(Boolean).join('，');
+          const out = { lat: +r.lat, lng: +r.lon, label };
+          localStorage.setItem(key, JSON.stringify(out));
+          return out;
+        })
+        .catch(() => { delete cityCache[city]; return null; });
+    cityCache[city].then((c) => { cityResolved[city] = c; });
+  }
+  return cityCache[city];
+}
 async function getWeather(city) {
-  const g = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=1&language=zh&format=json`).then((r) => r.json());
-  const p = g.results?.[0];
+  const p = await geocodeCity(city);
   if (!p) throw new Error('nocity');
-  const f = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${p.latitude}&longitude=${p.longitude}&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=16`).then((r) => r.json());
+  const f = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${p.lat}&longitude=${p.lng}&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=16`).then((r) => r.json());
   const dd = f.daily;
   return {
-    place: [p.name, p.country].filter(Boolean).join('，'),
+    place: p.label,
     days: dd.time.map((date, i) => ({ date, code: dd.weather_code[i], max: dd.temperature_2m_max[i], min: dd.temperature_2m_min[i], rain: dd.precipitation_probability_max[i] })),
   };
 }
@@ -503,25 +534,37 @@ function weatherBox() {
 }
 
 /* ---------- 用地點名稱查座標（OpenStreetMap Nominatim，免金鑰，限每秒 1 次） ---------- */
-const geoState = {};          // `${id}|${place}` → 'pending' | 'miss'
-const centerCache = {};       // 目的地 → 中心座標（限制只在附近搜尋，避免跑到別的國家）
+const GEO_VER = 'v2:';        // 查詢邏輯改過時換版本，之前查不到的會再試一次
+const geoState = {};          // `${id}|${查詢字}` → 'pending' | 'miss'
 const geoQueue = [];
 let geoBusy = false;
-function tripCenter(t) {
-  const city = (t.weatherCity || t.destination || '').trim();
-  if (!city) return Promise.resolve(null);
-  centerCache[city] ||= fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=1&language=zh&format=json`)
-    .then((r) => r.json()).then((j) => (j.results?.[0] ? { lat: j.results[0].latitude, lng: j.results[0].longitude } : null))
-    .catch(() => null);
-  return centerCache[city];
+const tripCity = (t) => (t.destination || t.weatherCity || '').trim();
+const tripCenter = (t) => (tripCity(t) ? geocodeCity(tripCity(t)) : Promise.resolve(null));
+// 用來查座標的字：有填「地點」就用地點，不然用標題去掉「逛、去、吃…」和標點
+function geoQuery(p) {
+  if (p.place) return p.place.trim();
+  return String(p.title || '')
+    .replace(/[！!？?～~。．.、,，:：()（）「」『』【】\s]+/g, ' ')
+    .replace(/^(去|逛|吃|買|看|參觀|拜訪|前往|散步到?)\s*/, '')
+    .replace(/\s*(逛街|散步|吃晚餐|吃午餐|吃早餐|晚餐|午餐|早餐|宵夜|看夜景|拍照|走走|集合|check-?in|check-?out)\s*$/i, '')
+    .trim();
+}
+const geoKey = (p) => `${p.id}|${geoQuery(p)}`;
+const geoMissed = (p) => p.geoMiss === GEO_VER + geoQuery(p);
+// 用名稱查到、卻離目的地超過 200 公里的座標，多半是之前查錯了
+function suspectGeo(p) {
+  if (p.geo !== 'search' || !hasGeo(p) || !S.trip) return false;
+  const c = cityResolved[tripCity(S.trip)];
+  return !!c && distKm(c, p) > 200;
 }
 function queueGeocode(plans) {
   for (const p of plans) {
-    if (hasGeo(p) || !p.place || p.geoMiss === p.place) continue;
-    const key = `${p.id}|${p.place}`;
+    const q = geoQuery(p);
+    if (!q || geoMissed(p) || (hasGeo(p) && !suspectGeo(p))) continue;
+    const key = geoKey(p);
     if (geoState[key]) continue;
     geoState[key] = 'pending';
-    geoQueue.push({ id: p.id, place: p.place, key, tripId: S.trip.id });
+    geoQueue.push({ id: p.id, q, key, tripId: S.trip.id });
   }
   pumpGeo();
 }
@@ -533,30 +576,34 @@ async function pumpGeo() {
     if (S.tripId !== job.tripId || !S.trip) { delete geoState[job.key]; continue; }
     try {
       const c = await tripCenter(S.trip);
-      let url = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&accept-language=zh-TW,ja,en&q=${encodeURIComponent(job.place)}`;
-      if (c) url += `&viewbox=${c.lng - 1},${c.lat + 1},${c.lng + 1},${c.lat - 1}&bounded=1`;
-      const r = await fetch(url).then((res) => res.json());
+      // 先在目的地約 25 公里內找（避免同名的街跑到隔壁縣市），找不到再放寬到約 110 公里
+      const search = async (deg) => {
+        await new Promise((res) => setTimeout(res, 1100)); // Nominatim 限制每秒 1 次
+        let url = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&accept-language=zh-TW,ja,en&q=${encodeURIComponent(job.q)}`;
+        if (c) url += `&viewbox=${c.lng - deg},${c.lat + deg},${c.lng + deg},${c.lat - deg}&bounded=1`;
+        return fetch(url).then((res) => res.json());
+      };
+      let r = await search(0.25);
+      if (!r[0] && c) r = await search(1);
       if (r[0]) {
         run(store.updateItem(job.tripId, 'plans', job.id, { lat: +r[0].lat, lng: +r[0].lon, geo: 'search', geoMiss: '' }));
         delete geoState[job.key];
       } else {
         geoState[job.key] = 'miss';
-        run(store.updateItem(job.tripId, 'plans', job.id, { geoMiss: job.place }));
+        run(store.updateItem(job.tripId, 'plans', job.id, { lat: null, lng: null, geo: '', geoMiss: GEO_VER + job.q }));
       }
     } catch {
       geoState[job.key] = 'miss';
     }
     scheduleRender();
-    await new Promise((res) => setTimeout(res, 1100));
   }
   geoBusy = false;
 }
 
 /* ---------- 行程 ---------- */
 function legHtml(a, b) {
-  const located = (p) => hasGeo(p) || p.place;
-  if (!located(a) || !located(b)) return '';
-  const both = hasGeo(a) && hasGeo(b);
+  const ok = (p) => hasGeo(p) && !suspectGeo(p);
+  const both = ok(a) && ok(b);
   const d = both ? distKm(a, b) : null;
   let info;
   if (both) {
@@ -565,10 +612,11 @@ function legHtml(a, b) {
     else if (d <= 60) info = `${icon('bus', 'xs')} ${fmtKm(d)} · 建議搭車`;
     else if (d <= 300) info = `${icon('car', 'xs')} ${fmtKm(d)} · 長途移動`;
     else return `<li class="tl-leg"><span class="leg-info">${icon('plane', 'xs')} ${fmtKm(d)} · 搭飛機</span></li>`;
-  } else if ([a, b].some((p) => geoState[`${p.id}|${p.place}`] === 'pending')) {
+  } else if ([a, b].some((p) => !ok(p) && geoQuery(p) && !geoMissed(p) && geoState[geoKey(p)] !== 'miss')) {
     info = `${icon('loader-circle', 'xs spin')} 計算距離中…`;
   } else {
-    info = '<span class="leg-unknown">抓不到位置，貼 Google 連結就能算</span>';
+    const miss = [a, b].find((p) => !ok(p));
+    info = `<span class="leg-unknown" data-act="plan-edit" data-id="${esc(miss.id)}">${icon('triangle-alert', 'xs')} 找不到「${esc(geoQuery(miss) || miss.title)}」的位置，點這裡在「地點」填更完整的名稱或地址</span>`;
   }
   return `<li class="tl-leg"><span class="leg-info">${info}</span><a class="leg-link" href="${dirUrl(a, b, d != null && d <= 2 ? 'walking' : 'transit')}" target="_blank" rel="noopener">${icon('route', 'xs')} 路線</a></li>`;
 }
@@ -600,7 +648,8 @@ function plansTab() {
     if (i) {
       const prev = list[i - 1];
       // 飛機那種長途移動不算進「景點間距離」
-      if (hasGeo(prev) && hasGeo(p) && distKm(prev, p) <= 60) { total += distKm(prev, p); legs++; }
+      const good = (x) => hasGeo(x) && !suspectGeo(x);
+      if (good(prev) && good(p) && distKm(prev, p) <= 60) { total += distKm(prev, p); legs++; }
       rows.push(legHtml(prev, p));
     }
     rows.push(planItem(p));
@@ -1042,7 +1091,8 @@ function planSheet(p = {}) {
       if (!data.title) { toast('請輸入要做什麼，或貼上 Google 地圖連結'); return false; }
       // 座標：連結裡有就用連結的；地點或連結改了就清掉，讓它重新查
       if (parsed.lat != null) Object.assign(data, { lat: parsed.lat, lng: parsed.lng, geo: 'link', geoMiss: '' });
-      else if (!p.id || data.place !== (p.place || '') || (p.geo === 'link' && data.link !== (p.link || ''))) {
+      else if (!p.id || data.place !== (p.place || '') || (!data.place && data.title !== (p.title || ''))
+        || (p.geo === 'link' && data.link !== (p.link || ''))) {
         Object.assign(data, { lat: null, lng: null, geo: '', geoMiss: '' });
       }
       if (!p.id) data.done = false;
