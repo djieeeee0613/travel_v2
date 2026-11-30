@@ -360,6 +360,8 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
 .wx b { font-size: 16px; }
 .wx .rain { color: var(--accent); display: inline-flex; align-items: center; gap: 1px; }
 .wx .rain .ic { width: 11px; height: 11px; }
+.wx .wx-t { font-size: 10.5px; max-width: 64px; text-align: center; line-height: 1.25; margin-bottom: 2px; overflow-wrap: anywhere; }
+.wx-src { display: flex; align-items: center; gap: 4px; margin-top: 8px; font-size: 11.5px; color: var(--muted); }
 
 .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .stat { background: var(--surface); border-radius: 18px; padding: 14px; box-shadow: var(--shadow); display: grid; gap: 1px; transition: transform .1s; min-width: 0; }

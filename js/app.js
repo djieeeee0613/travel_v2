@@ -505,9 +505,36 @@ async function getWeather(city) {
   const f = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${p.lat}&longitude=${p.lng}&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=16`).then((r) => r.json());
   const dd = f.daily;
   return {
-    place: p.label,
+    place: p.label, lat: p.lat, lng: p.lng,
     days: dd.time.map((date, i) => ({ date, code: dd.weather_code[i], max: dd.temperature_2m_max[i], min: dd.temperature_2m_min[i], rain: dd.precipitation_probability_max[i] })),
   };
+}
+// 中央氣象署的天氣文字 → 圖示
+const CWA_ICON = (t) => (/雷/.test(t) ? ['cloud-lightning', t, '#7d6b9e'] : /雪/.test(t) ? ['snowflake', t, '#6fb3d9']
+  : /雨/.test(t) ? (/晴/.test(t) ? ['cloud-sun-rain', t, '#4f8fc9'] : ['cloud-rain', t, '#4f8fc9'])
+    : /霧/.test(t) ? ['cloud-fog', t, '#8c96a3'] : /陰/.test(t) ? ['cloud', t, '#8c96a3']
+      : /多雲/.test(t) ? (/晴/.test(t) ? ['cloud-sun', t, '#e0a82e'] : ['cloud', t, '#8c96a3']) : ['sun', t, '#e0a82e']);
+const inTaiwanBox = (d) => d.lat > 21.7 && d.lat < 26.5 && d.lng > 118 && d.lng < 122.2;
+// 台灣的行程：用中央氣象署鄉鎮預報（未來 7 天，較準）覆蓋 Open-Meteo，7 天以外仍用 Open-Meteo。
+// 金鑰放在 Render 服務的環境變數，網頁只呼叫自己的服務。
+function upgradeWithCwa(data) {
+  if (!RESOLVER_URL || !inTaiwanBox(data)) return;
+  data.cwa = 'loading';
+  fetch(`${RESOLVER_URL.replace(/\/+$/, '')}/weather?lat=${data.lat}&lng=${data.lng}`, { signal: AbortSignal.timeout(90000) })
+    .then((r) => r.json())
+    .then((j) => {
+      if (!j.inTaiwan || !j.days?.length) { data.cwa = 'none'; return; }
+      for (const c of j.days) {
+        const d = data.days.find((x) => x.date === c.date);
+        const v = { cwaText: c.text, desc: c.desc, max: c.max ?? d?.max, min: c.min ?? d?.min, rain: c.rain ?? d?.rain };
+        if (d) Object.assign(d, v); else data.days.push({ date: c.date, ...v });
+      }
+      data.days.sort((a, b) => a.date.localeCompare(b.date));
+      data.place = `${j.county}${j.town}`;
+      data.cwa = 'ok';
+    })
+    .catch(() => { data.cwa = 'none'; })
+    .finally(scheduleRender);
 }
 function weatherBox() {
   const t = S.trip;
@@ -517,7 +544,7 @@ function weatherBox() {
   if (!w) {
     weatherCache[city] = { status: 'loading' };
     getWeather(city)
-      .then((data) => { weatherCache[city] = { status: 'ok', data }; })
+      .then((data) => { weatherCache[city] = { status: 'ok', data }; upgradeWithCwa(data); })
       .catch(() => { weatherCache[city] = { status: 'err' }; })
       .finally(scheduleRender);
   }
@@ -528,10 +555,12 @@ function weatherBox() {
   return `
     <div class="card-head">${h3('cloud-sun', inTrip.length ? '旅程期間天氣' : '當地近期天氣')}<small class="muted">${esc(w.data.place)}</small></div>
     <div class="weather-row">${list.map((x) => {
-      const [ic, l, col] = WMO(x.code);
-      return `<div class="wx ${x.date === todayStr() ? 'today' : ''}"><small>${fmtD(x.date)} ${wk(x.date).slice(1)}</small><span class="wx-ic" style="color:${col}" title="${l}">${icon(ic)}</span><b>${Math.round(x.max)}°</b><small>${Math.round(x.min)}°</small>${x.rain != null ? `<small class="rain">${icon('droplet', 'xs')}${x.rain}%</small>` : ''}</div>`;
+      const [ic, l, col] = x.cwaText ? CWA_ICON(x.cwaText) : WMO(x.code);
+      return `<div class="wx ${x.date === todayStr() ? 'today' : ''}" title="${esc(x.desc || l)}"><small>${fmtD(x.date)} ${wk(x.date).slice(1)}</small><span class="wx-ic" style="color:${col}">${icon(ic)}</span><small class="wx-t">${esc(l)}</small><b>${Math.round(x.max)}°</b><small>${Math.round(x.min)}°</small>${x.rain != null ? `<small class="rain">${icon('droplet', 'xs')}${x.rain}%</small>` : ''}</div>`;
     }).join('')}</div>
-    ${inTrip.length ? '' : '<p class="muted small">出發前 16 天內會自動顯示旅程期間的預報</p>'}`;
+    ${inTrip.length ? '' : '<p class="muted small">出發前 16 天內會自動顯示旅程期間的預報</p>'}
+    <p class="wx-src">${w.data.cwa === 'ok' ? `${icon('check', 'xs')} 7 天內為中央氣象署鄉鎮預報，之後為 Open-Meteo`
+      : w.data.cwa === 'loading' ? `${icon('loader-circle', 'xs spin')} 正在取得中央氣象署預報…` : '資料來源：Open-Meteo'}</p>`;
 }
 
 /* ---------- 用地點名稱查座標（OpenStreetMap Nominatim，免金鑰，限每秒 1 次） ---------- */

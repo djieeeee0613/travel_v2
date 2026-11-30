@@ -137,6 +137,19 @@ python -m http.server 8080
 
 （選用）在服務的 Environment 加 `ALLOWED_ORIGINS=https://你的網站.onrender.com`，只讓自己的網站呼叫。
 
+### 中央氣象署天氣預報（台灣行程）
+
+目的地在台灣時，總覽的天氣會改用[中央氣象署開放資料](https://opendata.cwa.gov.tw)的
+**鄉鎮天氣預報（未來 1 週）**，比全球模型準；7 天以外和國外行程仍用 Open-Meteo。
+
+金鑰**不要**寫進程式碼或 commit 到 GitHub，放在 Render 的環境變數：
+
+1. Render → `travel-v2-resolver` → **Environment** → **Add Environment Variable**
+2. Key：`CWA_API_KEY`，Value：你的授權碼（`CWA-` 開頭那串）
+3. 儲存後服務會自動重新部署。打開 `…/health` 看到 `"weather":true` 就成功了。
+
+金鑰外流時，到氣象署開放資料平台的會員頁重新產生一組，再更新這個環境變數即可。
+
 ## 使用小提醒
 
 - 手機用 Safari / Chrome 打開 → 分享 → **加入主畫面**，就像 App 一樣全螢幕。
