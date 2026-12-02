@@ -752,7 +752,10 @@ function plansTab() {
   </div>
   <div class="day-head">
     <div><h2>${S.day === 'none' ? '未排定' : `Day ${idx + 1}`}</h2><p class="muted">${S.day === 'none' ? '還沒決定哪天去' : `${parseD(S.day).getMonth() + 1} 月 ${parseD(S.day).getDate()} 日 ${wk(S.day)}${S.day === today ? ' · 今天' : ''}`}${legs ? ` · 景點間共約 ${fmtKm(total)}` : ''}</p></div>
-    ${routeUrl ? `<a class="chip-btn" href="${routeUrl}" target="_blank" rel="noopener">${icon('navigation')} 當天路線</a>` : ''}
+    <div class="day-actions">
+      ${S.data.plans.some((p) => p.day && p.time) ? `<button class="chip-btn" data-act="delay">${icon('clock')} 調整時間</button>` : ''}
+      ${routeUrl ? `<a class="chip-btn" href="${routeUrl}" target="_blank" rel="noopener">${icon('navigation')} 當天路線</a>` : ''}
+    </div>
   </div>
   ${list.length ? `<ol class="timeline">${rows.join('')}</ol>
     ${list.length > 1 ? '<p class="leg-note">距離為直線估算，實際交通時間請點「路線」用 Google 地圖查看 · 地點座標 © OpenStreetMap</p>' : ''}`
@@ -1192,6 +1195,105 @@ function planSheet(p = {}) {
   });
 }
 
+/* ---------- 整體延後 / 提前 ---------- */
+const toMin = (t) => { const [h, m] = String(t).split(':').map(Number); return h * 60 + m; };
+const fromMin = (n) => `${pad(Math.floor(n / 60))}:${pad(n % 60)}`;
+const addDays = (s, n) => { const d = parseD(s); d.setDate(d.getDate() + n); return ymd(d); };
+const fmtDelta = (m) => [Math.floor(m / 60) ? `${Math.floor(m / 60)} 小時` : '', m % 60 ? `${m % 60} 分` : ''].filter(Boolean).join(' ');
+// 時間往後推 delta 分鐘；過了半夜 12 點就換到隔天（往前推則換到前一天）
+function shiftPlan(p, delta) {
+  const total = toMin(p.time) + delta;
+  const off = Math.floor(total / 1440);
+  return { day: off ? addDays(p.day, off) : p.day, time: fromMin(((total % 1440) + 1440) % 1440) };
+}
+function delayTargets(scope, fromId) {
+  const dated = S.data.plans.filter((p) => p.day);
+  if (scope === 'trip') return sortPlans(dated).sort((a, b) => a.day.localeCompare(b.day));
+  const day = sortPlans(dated.filter((p) => p.day === S.day));
+  if (scope === 'from') { const i = day.findIndex((p) => p.id === fromId); return i < 0 ? day : day.slice(i); }
+  return day;
+}
+function delaySheet() {
+  const t = S.trip;
+  const days = tripDays(t);
+  const hasDay = S.day && S.day !== 'none' && days.includes(S.day);
+  const dayTimed = hasDay ? sortPlans(S.data.plans.filter((p) => p.day === S.day && p.time)) : [];
+  const scopes = [
+    ...(hasDay ? [['day', `這天全部（D${days.indexOf(S.day) + 1}）`]] : []),
+    ...(dayTimed.length > 1 ? [['from', '從某個行程開始']] : []),
+    ['trip', '整趟旅程'],
+  ];
+  const radio = (name, value, label, checked) => `<label class="chip"><input type="radio" name="${name}" value="${value}" ${checked ? 'checked' : ''}><span>${label}</span></label>`;
+  openSheet({
+    title: '整體調整時間',
+    submitLabel: '套用',
+    body: `
+      <p class="muted small">班機延誤、睡過頭都適用：一次把行程往後（或往前）推，過了半夜會自動換到隔天。</p>
+      ${fieldset('哪些行程', `<div class="chips">${scopes.map(([v, l], i) => radio('scope', v, l, i === 0)).join('')}</div>`)}
+      <label class="field" data-from-wrap hidden><span class="field-label">從哪個行程開始（含）</span>
+        <select name="fromId">${dayTimed.map((p) => `<option value="${esc(p.id)}">${esc(p.time)} ${esc(p.title)}</option>`).join('')}</select></label>
+      ${fieldset('延後還是提前', `<div class="chips">${radio('dir', 'later', `${icon('clock', 'sm')}延後`, true)}${radio('dir', 'earlier', `${icon('undo-2', 'sm')}提前`, false)}</div>`)}
+      ${fieldset('多久', `
+        <div class="chips quick-delta">${[[30, '30 分'], [60, '1 小時'], [120, '2 小時'], [180, '3 小時']].map(([m, l]) => `<button type="button" class="pill" data-min="${m}">${l}</button>`).join('')}</div>
+        <div class="row">
+          <label class="field"><span class="field-label">小時</span><input type="number" name="hours" min="0" max="48" inputmode="numeric" value="1"></label>
+          <label class="field"><span class="field-label">分鐘</span><input type="number" name="mins" min="0" max="59" step="5" inputmode="numeric" value="0"></label>
+        </div>`)}
+      <div class="delay-preview" data-preview></div>`,
+    onOpen(form) {
+      const read = () => {
+        const mins = Math.max(0, (parseInt(form.hours.value, 10) || 0) * 60 + (parseInt(form.mins.value, 10) || 0));
+        const scope = form.querySelector('[name=scope]:checked')?.value || 'trip';
+        return { scope, delta: form.querySelector('[name=dir]:checked')?.value === 'earlier' ? -mins : mins, fromId: form.fromId?.value };
+      };
+      const update = () => {
+        const { scope, delta, fromId } = read();
+        form.querySelector('[data-from-wrap]').hidden = scope !== 'from';
+        form.querySelectorAll('[data-min]').forEach((b) => b.classList.toggle('active', Math.abs(delta) === +b.dataset.min));
+        const all = delayTargets(scope, fromId);
+        const timed = all.filter((p) => p.time);
+        const box = form.querySelector('[data-preview]');
+        if (!delta) { box.innerHTML = '<p class="muted small">選一個時間長度就會顯示預覽</p>'; return; }
+        if (!timed.length) { box.innerHTML = '<p class="muted small">這個範圍裡沒有填時間的行程</p>'; return; }
+        const rows = timed.slice(0, 8).map((p) => {
+          const n = shiftPlan(p, delta);
+          const moved = n.day !== p.day;
+          const outside = !days.includes(n.day);
+          return `<li><span class="dp-title">${scope === 'trip' ? `<em>D${days.indexOf(p.day) + 1}</em> ` : ''}${esc(p.title)}</span>
+            <span class="dp-time">${esc(p.time)} → <b>${n.time}</b>${moved ? ` <span class="tag ${outside ? 'warn-tag' : ''}">${outside ? '超出旅程' : '移到'} ${fmtD(n.day)}</span>` : ''}</span></li>`;
+        }).join('');
+        const untimed = all.length - timed.length;
+        box.innerHTML = `<h4>預覽：${timed.length} 個行程${delta > 0 ? '延後' : '提前'} ${fmtDelta(Math.abs(delta))}</h4>
+          <ul>${rows}</ul>
+          ${timed.length > 8 ? `<p class="muted small">…還有 ${timed.length - 8} 個</p>` : ''}
+          ${untimed ? `<p class="muted small">${untimed} 個沒填時間的行程不會動</p>` : ''}`;
+      };
+      form.querySelectorAll('[data-min]').forEach((b) => b.addEventListener('click', () => {
+        const m = +b.dataset.min;
+        form.hours.value = Math.floor(m / 60);
+        form.mins.value = m % 60;
+        update();
+      }));
+      form.addEventListener('input', update);
+      form.addEventListener('change', update);
+      update();
+    },
+    onSubmit(fd, form) {
+      const mins = Math.max(0, (parseInt(fd.get('hours'), 10) || 0) * 60 + (parseInt(fd.get('mins'), 10) || 0));
+      const delta = fd.get('dir') === 'earlier' ? -mins : mins;
+      if (!delta) { toast('請選擇要調整多久'); return false; }
+      const targets = delayTargets(fd.get('scope') || 'trip', fd.get('fromId')).filter((p) => p.time);
+      if (!targets.length) { toast('這個範圍裡沒有填時間的行程'); return false; }
+      const before = targets.map((p) => ({ id: p.id, day: p.day, time: p.time }));
+      targets.forEach((p) => saveItem('plans', p.id, shiftPlan(p, delta)));
+      toast(`已${delta > 0 ? '延後' : '提前'} ${fmtDelta(Math.abs(delta))}，共 ${targets.length} 個行程`, {
+        label: '復原',
+        fn: () => { before.forEach((b) => saveItem('plans', b.id, { day: b.day, time: b.time })); toast('已復原'); },
+      });
+    },
+  });
+}
+
 /* ---------- 記帳表單 ---------- */
 function expenseSheet(x = {}) {
   const t = S.trip;
@@ -1430,6 +1532,8 @@ const ACT = {
   'plan-new': () => planSheet(),
   'plan-edit': (el) => { const p = findItem('plans', el.dataset.id); if (p) planSheet(p); },
   'paste-link': pasteLink,
+  delay: delaySheet,
+  'toast-action': () => { const fn = toastAction; toastAction = null; $('#toast').classList.remove('show'); fn?.(); },
   'plan-done': (el) => { const p = findItem('plans', el.dataset.id); if (p) saveItem('plans', p.id, { done: !p.done }); },
   // 記帳
   'exp-new': () => expenseSheet(),
@@ -1494,12 +1598,16 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && sheetCfg
 
 /* ---------- Toast ---------- */
 let toastT;
-function toast(msg) {
+let toastAction = null;
+// action = { label, fn }：顯示一個按鈕（例如「復原」），停留久一點
+function toast(msg, action) {
   const el = $('#toast');
-  el.textContent = msg;
+  el.innerHTML = `<span>${esc(msg)}</span>${action ? `<button type="button" data-act="toast-action">${icon('undo-2', 'sm')}${esc(action.label)}</button>` : ''}`;
+  el.classList.toggle('has-action', !!action);
+  toastAction = action?.fn || null;
   el.classList.add('show');
   clearTimeout(toastT);
-  toastT = setTimeout(() => el.classList.remove('show'), 2400);
+  toastT = setTimeout(() => { el.classList.remove('show'); toastAction = null; }, action ? 7000 : 2400);
 }
 
 /* ---------- PWA ---------- */
