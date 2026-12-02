@@ -684,16 +684,36 @@ async function pumpGeo() {
   geoBusy = false;
 }
 
+/* ---------- 交通方式（估算景點間時間用） ---------- */
+// kmh：市區平均速度；extra：停車 / 牽車的額外分鐘；walkMax：多近就直接走路（公里）
+// gmode：Google 地圖路線的交通方式（Google 網址不支援「機車」，用開車規劃；手機 App 裡可切換成兩輪車）
+const TRAVEL_MODES = {
+  scooter: { label: '走路 + 騎機車', ride: '騎車', icon: 'motorbike', kmh: 25, extra: 3, walkMax: 1, gmode: 'driving', color: '#e07a5f' },
+  bike: { label: '走路 + 騎腳踏車', ride: '騎腳踏車', icon: 'bike', kmh: 12, extra: 1, walkMax: 0.8, gmode: 'bicycling', color: '#4a7c59' },
+  walk: { label: '只走路', ride: '走路', icon: 'footprints', kmh: 4.5, extra: 0, walkMax: 8, gmode: 'walking', color: '#3d8b85' },
+  transit: { label: '大眾運輸', ride: '搭車', icon: 'bus', kmh: 0, extra: 0, walkMax: 2, gmode: 'transit', color: '#3c6e91' },
+};
+const tripMode = () => TRAVEL_MODES[S.trip?.mode] || TRAVEL_MODES.scooter;
+const ROAD = 1.3;   // 直線距離換算成實際路程的係數
+const walkMinutes = (d) => Math.max(1, Math.round(d * ROAD / 4.5 * 60));
+const rideMinutes = (d, m) => Math.max(1, Math.round(d * ROAD / m.kmh * 60) + m.extra);
+const fmtMins = (n) => (n < 60 ? `${n} 分` : `${Math.floor(n / 60)} 小時${n % 60 ? ` ${n % 60} 分` : ''}`);
+const legMode = (d) => (d != null && d <= tripMode().walkMax ? 'walking' : tripMode().gmode);
+
 /* ---------- 行程 ---------- */
 function legHtml(a, b) {
   const ok = (p) => hasGeo(p) && !suspectGeo(p);
   const both = ok(a) && ok(b);
   const d = both ? distKm(a, b) : null;
+  const m = tripMode();
   let info;
   if (both) {
     if (d < 0.05) info = `${icon('footprints', 'xs')} 就在旁邊`;
-    else if (d <= 2) info = `${icon('footprints', 'xs')} ${fmtKm(d)} · 步行約 ${Math.max(1, Math.round(d * 1.3 / 4.5 * 60))} 分`;
-    else if (d <= 60) info = `${icon('bus', 'xs')} ${fmtKm(d)} · 建議搭車`;
+    else if (d <= m.walkMax) info = `${icon('footprints', 'xs')} ${fmtKm(d)} · 走路約 ${fmtMins(walkMinutes(d))}`;
+    else if (d <= 60 && m.kmh) {
+      // 3 公里內順便列出走路要多久，方便決定要不要走過去
+      info = `${icon(m.icon, 'xs')} ${fmtKm(d)} · ${m.ride}約 ${fmtMins(rideMinutes(d, m))}${d <= 3 ? `<span class="leg-alt">（走路 ${fmtMins(walkMinutes(d))}）</span>` : ''}`;
+    } else if (d <= 60) info = `${icon('bus', 'xs')} ${fmtKm(d)} · 建議搭車`;
     else if (d <= 300) info = `${icon('car', 'xs')} ${fmtKm(d)} · 長途移動`;
     else return `<li class="tl-leg"><span class="leg-info">${icon('plane', 'xs')} ${fmtKm(d)} · 搭飛機</span></li>`;
   } else if ([a, b].some((p) => !ok(p) && (resolvePending(p) || (geoQuery(p) && !geoMissed(p) && geoState[geoKey(p)] !== 'miss')))) {
@@ -702,7 +722,7 @@ function legHtml(a, b) {
     const miss = [a, b].find((p) => !ok(p));
     info = `<span class="leg-unknown" data-act="plan-edit" data-id="${esc(miss.id)}">${icon('triangle-alert', 'xs')} 找不到「${esc(geoQuery(miss) || miss.title)}」的位置，點這裡貼上 Google 地圖連結或填完整地址</span>`;
   }
-  return `<li class="tl-leg"><span class="leg-info">${info}</span><a class="leg-link" href="${dirUrl(a, b, d != null && d <= 2 ? 'walking' : 'transit')}" target="_blank" rel="noopener">${icon('route', 'xs')} 路線</a></li>`;
+  return `<li class="tl-leg"><span class="leg-info">${info}</span><a class="leg-link" href="${dirUrl(a, b, legMode(d))}" target="_blank" rel="noopener">${icon('route', 'xs')} 路線</a></li>`;
 }
 function sortPlans(arr) {
   return [...arr].sort((a, b) => (a.time || '99').localeCompare(b.time || '99') || (a.createdAt || 0) - (b.createdAt || 0));
@@ -727,7 +747,7 @@ function plansTab() {
   let routeUrl = '';
   if (places.length >= 2) {
     const mid = places.slice(1, -1).slice(0, 8);
-    routeUrl = `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(places[0])}&destination=${encodeURIComponent(places.at(-1))}${mid.length ? `&waypoints=${encodeURIComponent(mid.join('|'))}` : ''}`;
+    routeUrl = `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(places[0])}&destination=${encodeURIComponent(places.at(-1))}${mid.length ? `&waypoints=${encodeURIComponent(mid.join('|'))}` : ''}&travelmode=${tripMode().gmode}`;
   }
   let total = 0;
   let legs = 0;
@@ -758,7 +778,7 @@ function plansTab() {
     </div>
   </div>
   ${list.length ? `<ol class="timeline">${rows.join('')}</ol>
-    ${list.length > 1 ? '<p class="leg-note">距離為直線估算，實際交通時間請點「路線」用 Google 地圖查看 · 地點座標 © OpenStreetMap</p>' : ''}`
+    ${list.length > 1 ? `<p class="leg-note">以「<button class="link-inline" data-act="trip-edit">${tripMode().label}</button>」估算，${tripMode().kmh ? `${tripMode().walkMax} 公里內算走路，` : ''}時間為粗估；實際路線請點「路線」用 Google 地圖查看 · 地點座標 © OpenStreetMap</p>` : ''}`
     : empty('map', '這天還沒有安排', '點右下角 ＋ 新增，或從「清單 › 想去」排進來')}`;
 }
 function planItem(p) {
@@ -1077,6 +1097,7 @@ function tripSheet(t) {
         ${field('主要貨幣', `<select name="currency">${CURRENCIES.map((c) => `<option ${c === v.currency ? 'selected' : ''}>${c}</option>`).join('')}</select>`)}
         ${field('總預算（選填）', `<input type="number" name="budget" inputmode="numeric" min="0" step="any" value="${esc(v.budget || '')}" placeholder="0">`)}
       </div>
+      ${fieldset('主要交通（用來估算景點之間要多久）', chips('mode', Object.fromEntries(Object.entries(TRAVEL_MODES).map(([k, m]) => [k, [m.icon, m.label]])), TRAVEL_MODES[v.mode] ? v.mode : 'scooter'))}
       ${field('天氣城市（選填）', `<input name="weatherCity" maxlength="40" value="${esc(v.weatherCity)}" placeholder="抓不到天氣時填英文，例如 Kyoto">`)}`,
     onOpen(form) {
       form.startDate.addEventListener('change', () => {
@@ -1089,6 +1110,7 @@ function tripSheet(t) {
         startDate: fd.get('startDate'), endDate: fd.get('endDate'),
         icon: fd.get('icon') || 'plane', color: fd.get('color') || COVERS[0],
         currency: fd.get('currency'), budget: +fd.get('budget') || 0, weatherCity: fd.get('weatherCity').trim(),
+        mode: TRAVEL_MODES[fd.get('mode')] ? fd.get('mode') : 'scooter',
       };
       if (!data.name) { toast('請輸入旅程名稱'); return false; }
       if (data.endDate < data.startDate) { toast('回程日不能早於出發日'); return false; }
