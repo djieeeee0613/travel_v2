@@ -277,7 +277,14 @@ function render() {
   const a = document.activeElement;
   let keep = null;
   if (a && a.id && app.contains(a) && 'value' in a) keep = { id: a.id, v: a.value, s: a.selectionStart, e: a.selectionEnd };
+  // 左右滑動的選項卡片：重畫後回到原本滑到的位置（第一次則捲到已選的那張）
+  const hscroll = {};
+  app.querySelectorAll('[data-hscroll]').forEach((el) => { hscroll[el.dataset.hscroll] = el.scrollLeft; });
   app.innerHTML = view();
+  app.querySelectorAll('[data-hscroll]').forEach((el) => {
+    if (el.dataset.hscroll in hscroll) el.scrollLeft = hscroll[el.dataset.hscroll];
+    else { const c = el.querySelector('.chosen'); if (c) el.scrollLeft = c.offsetLeft - el.offsetLeft - 12; }
+  });
   if (keep) {
     const n = document.getElementById(keep.id);
     if (n) { n.value = keep.v; n.focus({ preventScroll: true }); try { n.setSelectionRange(keep.s, keep.e); } catch { /* select 等元素不支援 */ } }
@@ -797,6 +804,13 @@ function plansTab() {
         rows.push(legHtml(prev.rep, u.rep, note));
       }
     }
+    // 同一時間有好幾個獨立行程：在第一個上面放「做成二選一」按鈕
+    const loose = (x) => x && !x.multi && x.rep.time && !x.rep.sameOk;
+    if (loose(u) && !(loose(prev) && prev.rep.time === u.rep.time)) {
+      const same = [];
+      for (let j = i; j < units.length && loose(units[j]) && units[j].rep.time === u.rep.time; j++) same.push(units[j].rep);
+      if (same.length > 1) rows.push(mergeBar(same));
+    }
     rows.push(u.multi ? groupItem(u, prev?.rep) : planItem(u.rep));
   });
   return `
@@ -835,7 +849,18 @@ function planItem(p) {
     </div>
   </li>`;
 }
-// 「N 選 1」卡片
+// 同時間的獨立行程上方的提示列
+function mergeBar(same) {
+  const ids = same.map((p) => p.id).join(',');
+  return `<li class="tl-merge">
+    <span class="merge-text">${icon('split', 'xs')} ${esc(same[0].time)} 有 ${same.length} 個行程同時間</span>
+    <span class="merge-btns">
+      <button class="chip-btn" data-act="opt-merge" data-ids="${esc(ids)}">${icon('split')} 做成${pickLabel(same.length)}</button>
+      <button class="merge-skip" data-act="opt-same-ok" data-ids="${esc(ids)}">不用</button>
+    </span>
+  </li>`;
+}
+// 「N 選 1」卡片：選項左右並排（可滑動），每張下面有「選這個」按鈕
 function groupItem(u, prevRep) {
   const decided = !!u.chosen;
   const first = u.opts[0];
@@ -846,26 +871,38 @@ function groupItem(u, prevRep) {
     <div class="tl-dot" style="--cc:${decided ? cat[2] : '#7d6b9e'}">${icon(decided ? cat[0] : 'split')}</div>
     <div class="tl-card opt-card">
       <div class="opt-head">
-        <span class="opt-badge ${decided ? 'ok' : ''}">${icon(decided ? 'check' : 'split', 'xs')} ${decided ? `已決定：${LETTERS[u.opts.indexOf(u.chosen)]}` : `${pickLabel(u.opts.length)} · 還沒決定`}</span>
-        ${decided ? `<button class="check ${u.chosen.done ? 'on' : ''}" data-act="plan-done" data-id="${esc(u.chosen.id)}" aria-label="${u.chosen.done ? '標記為未完成' : '標記為完成'}">${icon('check')}</button>` : ''}
+        <span class="opt-badge ${decided ? 'ok' : ''}">${icon(decided ? 'check' : 'split', 'xs')} ${decided ? `已決定：${esc(u.chosen.title)}` : `${pickLabel(u.opts.length)} · 還沒決定`}</span>
+        ${decided ? `<button class="check ${u.chosen.done ? 'on' : ''}" data-act="plan-done" data-id="${esc(u.chosen.id)}" aria-label="${u.chosen.done ? '標記為未完成' : '標記為完成'}">${icon('check')}</button>`
+          : '<span class="opt-swipe">左右滑動比較</span>'}
       </div>
-      <ol class="opts">${u.opts.map((p, i) => {
+      <ol class="opts" data-hscroll="${esc(first.group || first.id)}">${u.opts.map((p, i) => {
         const c = PLAN_CATS[p.cat] || PLAN_CATS.other;
         const leg = prevRep ? legInfo(prevRep, p) : null;
+        const on = p === u.chosen;
         return `
-        <li class="opt ${p === u.chosen ? 'chosen' : ''} ${decided && p !== u.chosen ? 'faded' : ''}">
-          <button class="opt-pick" data-act="opt-pick" data-id="${esc(p.id)}" aria-pressed="${p === u.chosen}" aria-label="${p === u.chosen ? '取消選擇' : `選 ${LETTERS[i]}`}">${p === u.chosen ? icon('check', 'xs') : LETTERS[i]}</button>
+        <li class="opt ${on ? 'chosen' : ''} ${decided && !on ? 'faded' : ''}">
           <div class="opt-main" data-act="plan-edit" data-id="${esc(p.id)}">
-            <h4><span class="opt-cat" style="--cc:${c[2]}">${icon(c[0], 'xs')}</span>${esc(p.title)}</h4>
+            <div class="opt-top"><span class="opt-letter">${on ? icon('check', 'xs') : LETTERS[i]}</span><span class="opt-cat" style="--cc:${c[2]}">${icon(c[0], 'xs')} ${c[1]}</span></div>
+            <h4>${esc(p.title)}</h4>
             ${safeUrl(p.link) || p.place ? `<a class="place" href="${esc(safeUrl(p.link) || mapsSearch(p.place))}" target="_blank" rel="noopener">${icon('map-pin', 'xs')} ${esc(p.place || '開啟 Google 地圖')}${safeUrl(p.link) ? icon('external-link', 'xs') : ''}</a>` : ''}
             ${p.note ? `<p class="note">${esc(p.note)}</p>` : ''}
-            ${leg && !decided ? `<p class="opt-leg">從上一站：${leg.info}</p>` : ''}
+            ${leg ? `<p class="opt-leg">從上一站：${leg.info}</p>` : ''}
           </div>
+          <button class="opt-choose ${on ? 'on' : ''}" data-act="opt-pick" data-id="${esc(p.id)}" aria-pressed="${on}">${on ? `${icon('check', 'sm')} 已決定` : '選這個'}</button>
         </li>`;
-      }).join('')}</ol>
-      <button class="opt-add" data-act="opt-add" data-id="${esc(first.id)}">${icon('plus', 'xs')} 再加一個選項</button>
+      }).join('')}
+        <li class="opt opt-new"><button data-act="opt-add" data-id="${esc(first.id)}">${icon('plus')}<span>再加一個選項</span></button></li>
+      </ol>
     </div>
   </li>`;
+}
+// 把同時間的幾個行程合成一組
+function mergeOptions(ids) {
+  const list = ids.map((id) => findItem('plans', id)).filter(Boolean);
+  if (list.length < 2) return;
+  const group = list[0].id;
+  list.forEach((p) => saveItem('plans', p.id, { group, chosen: false, sameOk: false }));
+  toast(`已做成${pickLabel(list.length)}，左右滑動比較後按「選這個」`);
 }
 
 /* ---------- 記帳 ---------- */
@@ -1286,6 +1323,8 @@ function planSheet(p = {}, { altOf } = {}) {
         Object.assign(data, { lat: null, lng: null, geo: '', geoMiss: '' });
       }
       if (!p.id) data.done = false;
+      // 換了時間，就重新提醒「同時間要不要做成二選一」
+      if (p.id && (data.time !== (p.time || '') || data.day !== (p.day || ''))) data.sameOk = false;
       if (altOf) {
         const group = altOf.group || altOf.id;
         if (!altOf.group) saveItem('plans', altOf.id, { group });
@@ -1663,6 +1702,8 @@ const ACT = {
   delay: delaySheet,
   'opt-add': (el) => { const p = findItem('plans', el.dataset.id); if (p) planSheet({}, { altOf: p }); },
   'opt-pick': (el) => pickOption(el.dataset.id),
+  'opt-merge': (el) => mergeOptions(el.dataset.ids.split(',')),
+  'opt-same-ok': (el) => { el.dataset.ids.split(',').forEach((id) => saveItem('plans', id, { sameOk: true })); toast('好，同時間的行程都保留'); },
   'opt-split': (el) => splitOption(el.dataset.id),
   'toast-action': () => { const fn = toastAction; toastAction = null; $('#toast').classList.remove('show'); fn?.(); },
   'plan-done': (el) => { const p = findItem('plans', el.dataset.id); if (p) saveItem('plans', p.id, { done: !p.done }); },
