@@ -454,9 +454,12 @@ function overviewTab() {
   ${focusDay ? `
   <section class="card">
     <div class="card-head">${focusDay === today ? h3('sun', '今天的行程') : h3('plane-takeoff', '第一天的行程')}<a class="more-link" href="#/trip/${esc(t.id)}/plans" data-act="goto-day" data-day="${focusDay}">全部 ›</a></div>
-    ${dayPlans.length ? `<ul class="mini-list">${dayPlans.slice(0, 5).map((p) => {
-      const cat = PLAN_CATS[p.cat] || PLAN_CATS.other;
-      return `<li><span class="mini-time">${esc(p.time || '—')}</span><span class="mini-ic" style="--cc:${cat[2]}">${icon(cat[0], 'sm')}</span><span class="mini-title ${p.done ? 'done' : ''}">${esc(p.title)}</span></li>`;
+    ${dayPlans.length ? `<ul class="mini-list">${buildUnits(dayPlans).slice(0, 5).map((u) => {
+      const p = u.rep;
+      const undecided = u.multi && !u.chosen;
+      const cat = undecided ? ['split', '', '#7d6b9e'] : (PLAN_CATS[p.cat] || PLAN_CATS.other);
+      const title = undecided ? u.opts.map((o) => o.title).join(' / ') : p.title;
+      return `<li><span class="mini-time">${esc(p.time || '—')}</span><span class="mini-ic" style="--cc:${cat[2]}">${icon(cat[0], 'sm')}</span><span class="mini-title ${!undecided && p.done ? 'done' : ''}">${esc(title)}</span>${undecided ? `<span class="tag">${pickLabel(u.opts.length)}</span>` : ''}</li>`;
     }).join('')}</ul>` : '<p class="muted">這天還沒有安排，到「行程」新增吧</p>'}
   </section>` : ''}
 
@@ -701,29 +704,58 @@ const fmtMins = (n) => (n < 60 ? `${n} 分` : `${Math.floor(n / 60)} 小時${n %
 const legMode = (d) => (d != null && d <= tripMode().walkMax ? 'walking' : tripMode().gmode);
 
 /* ---------- 行程 ---------- */
-function legHtml(a, b) {
+// 兩個地點之間的距離 / 時間文字。plane: 太遠（搭飛機），不提供路線按鈕
+function legInfo(a, b) {
   const ok = (p) => hasGeo(p) && !suspectGeo(p);
   const both = ok(a) && ok(b);
   const d = both ? distKm(a, b) : null;
   const m = tripMode();
-  let info;
   if (both) {
-    if (d < 0.05) info = `${icon('footprints', 'xs')} 就在旁邊`;
-    else if (d <= m.walkMax) info = `${icon('footprints', 'xs')} ${fmtKm(d)} · 走路約 ${fmtMins(walkMinutes(d))}`;
-    else if (d <= 60 && m.kmh) {
+    if (d < 0.05) return { d, info: `${icon('footprints', 'xs')} 就在旁邊` };
+    if (d <= m.walkMax) return { d, info: `${icon('footprints', 'xs')} ${fmtKm(d)} · 走路約 ${fmtMins(walkMinutes(d))}` };
+    if (d <= 60 && m.kmh) {
       // 3 公里內順便列出走路要多久，方便決定要不要走過去
-      info = `${icon(m.icon, 'xs')} ${fmtKm(d)} · ${m.ride}約 ${fmtMins(rideMinutes(d, m))}${d <= 3 ? `<span class="leg-alt">（走路 ${fmtMins(walkMinutes(d))}）</span>` : ''}`;
-    } else if (d <= 60) info = `${icon('bus', 'xs')} ${fmtKm(d)} · 建議搭車`;
-    else if (d <= 300) info = `${icon('car', 'xs')} ${fmtKm(d)} · 長途移動`;
-    else return `<li class="tl-leg"><span class="leg-info">${icon('plane', 'xs')} ${fmtKm(d)} · 搭飛機</span></li>`;
-  } else if ([a, b].some((p) => !ok(p) && (resolvePending(p) || (geoQuery(p) && !geoMissed(p) && geoState[geoKey(p)] !== 'miss')))) {
-    info = `${icon('loader-circle', 'xs spin')} 計算距離中…`;
-  } else {
-    const miss = [a, b].find((p) => !ok(p));
-    info = `<span class="leg-unknown" data-act="plan-edit" data-id="${esc(miss.id)}">${icon('triangle-alert', 'xs')} 找不到「${esc(geoQuery(miss) || miss.title)}」的位置，點這裡貼上 Google 地圖連結或填完整地址</span>`;
+      return { d, info: `${icon(m.icon, 'xs')} ${fmtKm(d)} · ${m.ride}約 ${fmtMins(rideMinutes(d, m))}${d <= 3 ? `<span class="leg-alt">（走路 ${fmtMins(walkMinutes(d))}）</span>` : ''}` };
+    }
+    if (d <= 60) return { d, info: `${icon('bus', 'xs')} ${fmtKm(d)} · 建議搭車` };
+    if (d <= 300) return { d, info: `${icon('car', 'xs')} ${fmtKm(d)} · 長途移動` };
+    return { d, plane: true, info: `${icon('plane', 'xs')} ${fmtKm(d)} · 搭飛機` };
   }
-  return `<li class="tl-leg"><span class="leg-info">${info}</span><a class="leg-link" href="${dirUrl(a, b, legMode(d))}" target="_blank" rel="noopener">${icon('route', 'xs')} 路線</a></li>`;
+  if ([a, b].some((p) => !ok(p) && (resolvePending(p) || (geoQuery(p) && !geoMissed(p) && geoState[geoKey(p)] !== 'miss')))) {
+    return { d, info: `${icon('loader-circle', 'xs spin')} 計算距離中…` };
+  }
+  const miss = [a, b].find((p) => !ok(p));
+  return { d, info: `<span class="leg-unknown" data-act="plan-edit" data-id="${esc(miss.id)}">${icon('triangle-alert', 'xs')} 找不到「${esc(geoQuery(miss) || miss.title)}」的位置，點這裡貼上 Google 地圖連結或填完整地址</span>` };
 }
+function legHtml(a, b, note = '') {
+  const r = legInfo(a, b);
+  if (r.plane) return `<li class="tl-leg"><span class="leg-info">${r.info}</span></li>`;
+  return `<li class="tl-leg"><span class="leg-info">${r.info}${note}</span><a class="leg-link" href="${dirUrl(a, b, legMode(r.d))}" target="_blank" rel="noopener">${icon('route', 'xs')} 路線</a></li>`;
+}
+
+/* ---------- 同一時段的多個選項（備選行程） ---------- */
+// 有相同 group 的行程合成一張「N 選 1」卡片；chosen = 最後決定的那個
+const LETTERS = 'ABCDEFGH';
+const pickLabel = (n) => `${['', '', '二', '三', '四', '五', '六'][n] || `${n} `}選一`;
+function buildUnits(list) {
+  const units = [];
+  const byGroup = new Map();
+  for (const p of list) {
+    if (p.group) {
+      let u = byGroup.get(p.group);
+      if (!u) { u = { opts: [] }; byGroup.set(p.group, u); units.push(u); }
+      u.opts.push(p);
+    } else units.push({ opts: [p] });
+  }
+  for (const u of units) {
+    u.opts.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+    u.multi = u.opts.length > 1;
+    u.chosen = u.multi ? u.opts.find((o) => o.chosen) || null : u.opts[0];
+    u.rep = u.chosen || u.opts[0];   // 算距離用：選好的那個，還沒選就先用 A
+  }
+  return units;
+}
+const groupMembers = (p) => (p.group ? S.data.plans.filter((o) => o.group === p.group) : [p]);
 function sortPlans(arr) {
   return [...arr].sort((a, b) => (a.time || '99').localeCompare(b.time || '99') || (a.createdAt || 0) - (b.createdAt || 0));
 }
@@ -743,7 +775,8 @@ function plansTab() {
   if (tripCity(t) && !(tripCity(t) in cityResolved)) tripCenter(t).then((c) => { if (c) scheduleRender(); });
   queueResolve(ordered);
   queueGeocode(ordered);
-  const places = list.map(ptQuery).filter(Boolean);
+  const units = buildUnits(list);
+  const places = units.map((u) => ptQuery(u.rep)).filter(Boolean);
   let routeUrl = '';
   if (places.length >= 2) {
     const mid = places.slice(1, -1).slice(0, 8);
@@ -752,15 +785,19 @@ function plansTab() {
   let total = 0;
   let legs = 0;
   const rows = [];
-  list.forEach((p, i) => {
-    if (i) {
-      const prev = list[i - 1];
+  units.forEach((u, i) => {
+    const prev = i ? units[i - 1] : null;
+    if (prev) {
       // 飛機那種長途移動不算進「景點間距離」
       const good = (x) => hasGeo(x) && !suspectGeo(x);
-      if (good(prev) && good(p) && distKm(prev, p) <= 60) { total += distKm(prev, p); legs++; }
-      rows.push(legHtml(prev, p));
+      if (good(prev.rep) && good(u.rep) && distKm(prev.rep, u.rep) <= 60) { total += distKm(prev.rep, u.rep); legs++; }
+      // 還沒決定的選項卡片：每個選項各自顯示「從上一站」的距離，就不另外畫一行
+      if (!(u.multi && !u.chosen)) {
+        const note = prev.multi && !prev.chosen ? `<span class="leg-alt">（先以選項 A 估算）</span>` : '';
+        rows.push(legHtml(prev.rep, u.rep, note));
+      }
     }
-    rows.push(planItem(p));
+    rows.push(u.multi ? groupItem(u, prev?.rep) : planItem(u.rep));
   });
   return `
   <div class="day-strip" id="day-strip">
@@ -792,8 +829,41 @@ function planItem(p) {
         <h4>${esc(p.title)}</h4>
         ${safeUrl(p.link) || p.place ? `<a class="place" href="${esc(safeUrl(p.link) || mapsSearch(p.place))}" target="_blank" rel="noopener">${icon('map-pin', 'xs')} ${esc(p.place || '開啟 Google 地圖')}${safeUrl(p.link) ? icon('external-link', 'xs') : ''}</a>` : ''}
         ${p.note ? `<p class="note">${esc(p.note)}</p>` : ''}
+        ${p.day ? `<button class="opt-add" data-act="opt-add" data-id="${esc(p.id)}">${icon('split', 'xs')} 加備選</button>` : ''}
       </div>
       <button class="check ${p.done ? 'on' : ''}" data-act="plan-done" data-id="${esc(p.id)}" aria-label="${p.done ? '標記為未完成' : '標記為完成'}">${icon('check')}</button>
+    </div>
+  </li>`;
+}
+// 「N 選 1」卡片
+function groupItem(u, prevRep) {
+  const decided = !!u.chosen;
+  const first = u.opts[0];
+  const cat = PLAN_CATS[u.rep.cat] || PLAN_CATS.other;
+  return `
+  <li class="tl-item group ${decided && u.chosen.done ? 'done' : ''}">
+    <div class="tl-time">${esc(first.time || '')}</div>
+    <div class="tl-dot" style="--cc:${decided ? cat[2] : '#7d6b9e'}">${icon(decided ? cat[0] : 'split')}</div>
+    <div class="tl-card opt-card">
+      <div class="opt-head">
+        <span class="opt-badge ${decided ? 'ok' : ''}">${icon(decided ? 'check' : 'split', 'xs')} ${decided ? `已決定：${LETTERS[u.opts.indexOf(u.chosen)]}` : `${pickLabel(u.opts.length)} · 還沒決定`}</span>
+        ${decided ? `<button class="check ${u.chosen.done ? 'on' : ''}" data-act="plan-done" data-id="${esc(u.chosen.id)}" aria-label="${u.chosen.done ? '標記為未完成' : '標記為完成'}">${icon('check')}</button>` : ''}
+      </div>
+      <ol class="opts">${u.opts.map((p, i) => {
+        const c = PLAN_CATS[p.cat] || PLAN_CATS.other;
+        const leg = prevRep ? legInfo(prevRep, p) : null;
+        return `
+        <li class="opt ${p === u.chosen ? 'chosen' : ''} ${decided && p !== u.chosen ? 'faded' : ''}">
+          <button class="opt-pick" data-act="opt-pick" data-id="${esc(p.id)}" aria-pressed="${p === u.chosen}" aria-label="${p === u.chosen ? '取消選擇' : `選 ${LETTERS[i]}`}">${p === u.chosen ? icon('check', 'xs') : LETTERS[i]}</button>
+          <div class="opt-main" data-act="plan-edit" data-id="${esc(p.id)}">
+            <h4><span class="opt-cat" style="--cc:${c[2]}">${icon(c[0], 'xs')}</span>${esc(p.title)}</h4>
+            ${safeUrl(p.link) || p.place ? `<a class="place" href="${esc(safeUrl(p.link) || mapsSearch(p.place))}" target="_blank" rel="noopener">${icon('map-pin', 'xs')} ${esc(p.place || '開啟 Google 地圖')}${safeUrl(p.link) ? icon('external-link', 'xs') : ''}</a>` : ''}
+            ${p.note ? `<p class="note">${esc(p.note)}</p>` : ''}
+            ${leg && !decided ? `<p class="opt-leg">從上一站：${leg.info}</p>` : ''}
+          </div>
+        </li>`;
+      }).join('')}</ol>
+      <button class="opt-add" data-act="opt-add" data-id="${esc(first.id)}">${icon('plus', 'xs')} 再加一個選項</button>
     </div>
   </li>`;
 }
@@ -1178,19 +1248,26 @@ async function pasteLink(el) {
 }
 
 /* ---------- 行程表單 ---------- */
-function planSheet(p = {}) {
+// altOf：新增成某個行程的備選（同一時段 N 選一）
+function planSheet(p = {}, { altOf } = {}) {
   const days = tripDays(S.trip);
-  const defDay = p.id ? (p.day || '') : (S.day && S.day !== 'none' ? S.day : '');
+  const defDay = p.id ? (p.day || '') : altOf ? (altOf.day || '') : (S.day && S.day !== 'none' ? S.day : '');
+  const defTime = p.id ? p.time : altOf ? altOf.time : '';
+  const siblings = p.id && p.group ? groupMembers(p).filter((o) => o.id !== p.id) : [];
+  const altCount = altOf ? groupMembers(altOf).length + 1 : 0;
   openSheet({
-    title: p.id ? '編輯行程' : '新增行程',
+    title: p.id ? '編輯行程' : altOf ? '新增備選行程' : '新增行程',
     body: `
+      ${altOf ? `<p class="opt-hint">${icon('split', 'xs')} 跟「${esc(altOf.title)}」放在同一個時段，變成${pickLabel(altCount)}，之後再決定要去哪個。</p>` : ''}
+      ${siblings.length ? `<p class="opt-hint">${icon('split', 'xs')} 這是${pickLabel(siblings.length + 1)}的選項之一（其他：${siblings.map((o) => `「${esc(o.title)}」`).join('、')}）。改日期或時間，其他選項會一起移動。
+        <button type="button" class="link-inline" data-act="opt-split" data-id="${esc(p.id)}">改成獨立行程</button></p>` : ''}
       ${linkField(p.link)}
       ${field('要做什麼', `<input name="title" required maxlength="60" value="${esc(p.title)}" placeholder="例如：清水寺看楓葉">`)}
       <div class="row">
         ${field('日期', `<select name="day"><option value="">未排定</option>${days.map((d, i) => `<option value="${d}" ${d === defDay ? 'selected' : ''}>D${i + 1} · ${fmtD(d)} ${wk(d)}</option>`).join('')}</select>`)}
-        ${field('時間', `<input type="time" name="time" value="${esc(p.time)}">`)}
+        ${field('時間', `<input type="time" name="time" value="${esc(defTime)}">`)}
       </div>
-      ${fieldset('類型', chips('cat', PLAN_CATS, p.cat || 'sight'))}
+      ${fieldset('類型', chips('cat', PLAN_CATS, p.cat || altOf?.cat || 'sight'))}
       ${field('地點', `<input name="place" maxlength="100" value="${esc(p.place)}" placeholder="地點名稱或地址（用來估算距離）">`)}
       ${field('備註', `<textarea name="note" rows="3" maxlength="500" placeholder="營業時間、要點的菜、注意事項…">${esc(p.note)}</textarea>`)}`,
     onOpen(form) { bindLinkField(form, ['title', 'place']); },
@@ -1209,12 +1286,41 @@ function planSheet(p = {}) {
         Object.assign(data, { lat: null, lng: null, geo: '', geoMiss: '' });
       }
       if (!p.id) data.done = false;
+      if (altOf) {
+        const group = altOf.group || altOf.id;
+        if (!altOf.group) saveItem('plans', altOf.id, { group });
+        Object.assign(data, { group, chosen: false });
+      }
       saveItem('plans', p.id, data);
+      // 同一組的其他選項跟著換日期 / 時間
+      if (siblings.length && (data.day !== (p.day || '') || data.time !== (p.time || ''))) {
+        siblings.forEach((o) => saveItem('plans', o.id, { day: data.day, time: data.time }));
+      }
       S.day = data.day || 'none';
       scheduleRender();
+      if (altOf) toast(`已加入備選，現在是${pickLabel(altCount)}`);
     },
     onDelete: p.id && (() => run(store.deleteItem(tripId(), 'plans', p.id))),
   });
+}
+// 選 / 取消選某個選項；同一組只能選一個
+function pickOption(id) {
+  const p = findItem('plans', id);
+  if (!p) return;
+  if (p.chosen) { saveItem('plans', p.id, { chosen: false }); return; }
+  groupMembers(p).forEach((o) => { if (o.id !== p.id && o.chosen) saveItem('plans', o.id, { chosen: false, done: false }); });
+  saveItem('plans', p.id, { chosen: true });
+  toast(`決定去「${p.title}」`);
+}
+// 把某個選項拆出來變成獨立行程（剩一個的話那個也恢復成一般行程）
+function splitOption(id) {
+  const p = findItem('plans', id);
+  if (!p) return;
+  const rest = groupMembers(p).filter((o) => o.id !== p.id);
+  saveItem('plans', p.id, { group: '', chosen: false });
+  if (rest.length === 1) saveItem('plans', rest[0].id, { group: '', chosen: false });
+  closeSheet();
+  toast('已改成獨立行程');
 }
 
 /* ---------- 整體延後 / 提前 ---------- */
@@ -1555,6 +1661,9 @@ const ACT = {
   'plan-edit': (el) => { const p = findItem('plans', el.dataset.id); if (p) planSheet(p); },
   'paste-link': pasteLink,
   delay: delaySheet,
+  'opt-add': (el) => { const p = findItem('plans', el.dataset.id); if (p) planSheet({}, { altOf: p }); },
+  'opt-pick': (el) => pickOption(el.dataset.id),
+  'opt-split': (el) => splitOption(el.dataset.id),
   'toast-action': () => { const fn = toastAction; toastAction = null; $('#toast').classList.remove('show'); fn?.(); },
   'plan-done': (el) => { const p = findItem('plans', el.dataset.id); if (p) saveItem('plans', p.id, { done: !p.done }); },
   // 記帳

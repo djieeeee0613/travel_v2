@@ -637,6 +637,39 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
 }
 #toast.show { transform: translate(-50%, 0); }
 
+/* ---------- 同一時段多個選項 ---------- */
+.opt-add {
+  justify-self: start; display: inline-flex; align-items: center; gap: 4px;
+  margin-top: 4px; min-height: 30px; padding: 0 10px; border-radius: 99px;
+  font-size: 12.5px; font-weight: 600; color: var(--muted); background: var(--surface-2);
+}
+.opt-card { flex-direction: column; align-items: stretch; gap: 8px; cursor: default; padding: 10px 10px 12px 12px; }
+.opt-card:active { transform: none; }
+.opt-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 34px; }
+.opt-badge { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; font-weight: 700; color: #7d6b9e; background: color-mix(in srgb, #7d6b9e 14%, transparent); padding: 4px 10px; border-radius: 99px; }
+[data-theme='dark'] .opt-badge { color: #b6a6dc; }
+.opt-badge.ok { color: var(--ok); background: color-mix(in srgb, var(--ok) 14%, transparent); }
+.opts { display: grid; gap: 8px; }
+.opt { display: flex; gap: 10px; align-items: flex-start; padding: 10px; border-radius: 14px; background: var(--surface-2); border: 1.5px solid transparent; transition: opacity .2s, border-color .2s; }
+.opt.chosen { border-color: var(--ok); background: color-mix(in srgb, var(--ok) 8%, var(--surface)); }
+.opt.faded { opacity: .5; }
+.opt-pick {
+  width: 34px; height: 34px; flex: none; border-radius: 50%;
+  display: grid; place-items: center; font-weight: 800; font-size: 14px;
+  border: 2px solid var(--line); color: var(--muted); background: var(--surface);
+}
+.opt.chosen .opt-pick { background: var(--ok); border-color: var(--ok); color: #fff; }
+.opt-main { flex: 1; min-width: 0; display: grid; gap: 3px; cursor: pointer; }
+.opt-main h4 { font-size: 15.5px; display: flex; align-items: center; gap: 6px; overflow-wrap: anywhere; }
+.opt-cat { color: var(--cc); display: grid; }
+.opt-leg { font-size: 12.5px; color: var(--muted); line-height: 1.5; }
+.opt-leg .ic { vertical-align: -2px; margin-right: 2px; }
+.opt-hint { font-size: 13.5px; line-height: 1.6; color: #7d6b9e; background: color-mix(in srgb, #7d6b9e 10%, transparent); padding: 10px 12px; border-radius: 14px; }
+[data-theme='dark'] .opt-hint { color: #c4b6e6; }
+.opt-hint .ic { vertical-align: -2px; }
+.tl-item.group .tl-dot { margin-top: 12px; }
+.mini-list .tag { flex: none; }
+
 /* ---------- 整體調整時間 ---------- */
 .day-head { flex-wrap: wrap; row-gap: 8px; }
 .day-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
